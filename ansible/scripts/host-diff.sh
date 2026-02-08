@@ -1,14 +1,9 @@
 #!/bin/bash
-# Show what host-config setup would change on the Proxmox host.
-# Part 1: SSH-based diff for things Ansible --check can't catch (boot params, PCI mappings)
-# Part 2: Ansible --check --diff for file-based tasks (modprobe, modules, ROMs)
 set -euo pipefail
 
 REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 CONFIG="$REPO_ROOT/config/infrastructure.yml"
 INVENTORY="$REPO_ROOT/ansible/inventory/hosts.yml"
-
-# --- Parse config and inventory into shell variables ---
 
 eval "$(python3 "$REPO_ROOT/ansible/scripts/parse-config.py" "$CONFIG" "$INVENTORY")"
 

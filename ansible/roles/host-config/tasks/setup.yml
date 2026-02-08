@@ -6,10 +6,6 @@
   changed_when: false
   failed_when: false
 
-- name: Display detected bootloader
-  ansible.builtin.debug:
-    msg: "Detected bootloader: {{ bootloader_type.stdout | trim }}"
-
 - name: Read current /etc/kernel/cmdline
   ansible.builtin.slurp:
     src: /etc/kernel/cmdline
@@ -108,17 +104,6 @@
     - vbios_extraction is defined
   ignore_errors: true
 
-- name: Verify VBIOS file exists
-  ansible.builtin.stat:
-    path: "/usr/share/kvm/{{ vbios_filename }}"
-  register: vbios_stat
-  when: vbios_file.stat.exists or (vbios_extraction is defined and not vbios_extraction.failed | default(false))
-
-- name: Display VBIOS info
-  ansible.builtin.debug:
-    msg: "VBIOS file: /usr/share/kvm/{{ vbios_filename }} ({{ vbios_stat.stat.size }} bytes)"
-  when: vbios_stat.stat is defined and vbios_stat.stat.exists
-
 - name: Check if AMDGopDriver.rom exists in role files
   ansible.builtin.stat:
     path: "{{ role_path }}/files/{{ amdgop_rom }}"
@@ -137,13 +122,6 @@
   when: not local_amdgop_file.stat.exists
   register: amdgop_download
   failed_when: false
-
-- name: Display download result
-  ansible.builtin.debug:
-    msg: "Downloaded AMDGopDriver.rom from external source (fallback)"
-  when:
-    - amdgop_download is defined
-    - amdgop_download is changed
 
 - name: Fail if AMDGopDriver.rom still missing after download attempt
   ansible.builtin.fail:
@@ -274,14 +252,3 @@
     - audio_mapping_check.rc == 0
     - audio_desired_map not in audio_mapping_check.stdout
 
-- name: Verify IOMMU is enabled in kernel
-  ansible.builtin.command:
-    cmd: dmesg | grep -i iommu
-  register: iommu_status
-  changed_when: false
-  failed_when: false
-
-- name: Display IOMMU status
-  ansible.builtin.debug:
-    msg: "{{ iommu_status.stdout_lines }}"
-  when: iommu_status.stdout_lines is defined

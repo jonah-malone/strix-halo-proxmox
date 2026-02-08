@@ -83,5 +83,4 @@ resource "proxmox_virtual_environment_vm" "fedora" {
   }
 
   boot_order = ["scsi0", "ide2", "net0"]
-  #boot_order = ["scsi0", "net0"] use this if you've commented out the ISO loading block
 }
