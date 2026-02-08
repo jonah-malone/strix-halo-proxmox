@@ -1,0 +1,52 @@
+host:
+  ip: 192.168.1.x
+  node: pve00
+  proxmox_version: "9.1.5"
+  storage: lvm-thin  # lvm-thin or zfs
+
+  kernel:
+    pin_version: "6.14.11-4-pve"
+    blocked_versions:
+      - "6.17*"   # ISP genpd crash during warmup
+    required_boot_params: # Boot params to verify in bootloader config (/etc/kernel/cmdline or /etc/default/grub)
+      - "iommu=pt"
+      - "video=efifb:off"
+      - "initcall_blacklist=sysfb_init"
+      # Note, some boards (e.g. Framework Desktop) enable IOMMU in BIOS, so amd_iommu=on isn't necessarily needed here
+
+  gpu:
+    pci_id: "0000:c1:00.0"
+    audio_pci_id: "0000:c1:00.1"
+    device_ids: "1002:1586,1002:1640"
+    gpu_mapping: "strix-halo-gpu"
+    audio_mapping: "strix-halo-audio"
+
+vm:
+  id: 101
+  name: fedora-server
+  cores: 8
+  memory_mb: 114688
+  disk_gb: 256
+  iso_url: "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Server/x86_64/iso/Fedora-Server-dvd-x86_64-43-1.6.iso"
+
+# Guest VM Config
+guest:
+  os: "Fedora 42/43"
+  kernel:
+    min_version: "6.18.4"           # older kernels have gfx1151 stability bug
+    target_version: "6.18.6-200"    # current most stable
+  firmware:
+    target_version: "20260110"
+    blocked_versions:
+      - "20251125"  # breaks ROCm on Strix Halo (instability/crashes)
+  toolboxes:
+    - name: vulkan-radv
+      image: "docker.io/kyuz0/amd-strix-halo-toolboxes:vulkan-radv"
+      description: "Vulkan RADV toolbox for GPU compute"
+    # - name: rocm
+    #   image: "docker.io/kyuz0/amd-strix-halo-toolboxes:rocm"
+    #   description: "ROCm toolbox for HIP/OpenCL workloads"
+  packages:
+    - podman
+    - toolbox
+    - python3-pip
