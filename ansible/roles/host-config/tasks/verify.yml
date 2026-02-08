@@ -1,5 +1,4 @@
 ---
-# Verification tasks for iGPU passthrough configuration
 - name: Detect bootloader type
   ansible.builtin.shell:
     cmd: proxmox-boot-tool status 2>/dev/null | grep -q 'grub' && echo 'grub' || echo 'systemd-boot'

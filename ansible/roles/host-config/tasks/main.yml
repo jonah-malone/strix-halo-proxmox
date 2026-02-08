@@ -1,5 +1,4 @@
 ---
-# Main entry point for guest-config role
 - name: Import setup tasks
   ansible.builtin.import_tasks: setup.yml
   tags:

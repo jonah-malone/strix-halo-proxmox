@@ -40,21 +40,18 @@ resource "proxmox_virtual_environment_vm" "fedora" {
 
   scsi_hardware = "virtio-scsi-single"
 
-  # EFI disk
   efi_disk {
     datastore_id      = "local-lvm"
     type              = "4m"
     pre_enrolled_keys = true
   }
 
-  # Fedora ISO
   cdrom {
     enabled   = true
     file_id   = proxmox_virtual_environment_download_file.fedora_iso.id
     interface = "ide2"
   }
 
-  # Main disk
   disk {
     datastore_id = "local-lvm"
     interface    = "scsi0"
@@ -63,14 +60,12 @@ resource "proxmox_virtual_environment_vm" "fedora" {
     iothread     = true
   }
 
-  # Network
   network_device {
     bridge   = "vmbr0"
     model    = "virtio"
     firewall = true
   }
 
-  # GPU passthrough (uses PCI resource mapping created by host-config)
   hostpci {
     device   = "hostpci0"
     mapping  = local.config.host.gpu.gpu_mapping
@@ -79,7 +74,6 @@ resource "proxmox_virtual_environment_vm" "fedora" {
     rombar   = true
   }
 
-  # Audio controller passthrough
   hostpci {
     device   = "hostpci1"
     mapping  = local.config.host.gpu.audio_mapping

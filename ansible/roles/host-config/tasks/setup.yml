@@ -1,5 +1,4 @@
 ---
-# Setup tasks for iGPU passthrough configuration
 - name: Detect bootloader type
   ansible.builtin.shell:
     cmd: proxmox-boot-tool status 2>/dev/null | grep -q 'grub' && echo 'grub' || echo 'systemd-boot'
@@ -11,23 +10,54 @@
   ansible.builtin.debug:
     msg: "Detected bootloader: {{ bootloader_type.stdout | trim }}"
 
-- name: Configure kernel parameters for GRUB
+- name: Read current /etc/kernel/cmdline
+  ansible.builtin.slurp:
+    src: /etc/kernel/cmdline
+  register: current_cmdline_b64
+  when: "'systemd-boot' in bootloader_type.stdout"
+
+- name: Parse current cmdline
+  ansible.builtin.set_fact:
+    current_cmdline: "{{ (current_cmdline_b64.content | b64decode).strip() }}"
+  when: "'systemd-boot' in bootloader_type.stdout"
+
+- name: Determine missing boot params (systemd-boot)
+  ansible.builtin.set_fact:
+    missing_boot_params: "{{ host.kernel.required_boot_params | reject('in', current_cmdline) | list }}"
+  when: "'systemd-boot' in bootloader_type.stdout"
+
+- name: Append missing boot params to /etc/kernel/cmdline
+  ansible.builtin.copy:
+    dest: /etc/kernel/cmdline
+    content: "{{ current_cmdline }} {{ missing_boot_params | join(' ') }}\n"
+    backup: true
+  when:
+    - "'systemd-boot' in bootloader_type.stdout"
+    - missing_boot_params | length > 0
+  notify: Update boot configuration
+
+- name: Read current GRUB_CMDLINE_LINUX_DEFAULT
+  ansible.builtin.shell:
+    cmd: grep '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub | sed 's/^GRUB_CMDLINE_LINUX_DEFAULT="//;s/"$//'
+  register: current_grub_cmdline
+  changed_when: false
+  failed_when: false
+  when: "'grub' in bootloader_type.stdout"
+
+- name: Determine missing boot params (GRUB)
+  ansible.builtin.set_fact:
+    missing_boot_params: "{{ host.kernel.required_boot_params | reject('in', current_grub_cmdline.stdout | default('')) | list }}"
+  when: "'grub' in bootloader_type.stdout"
+
+- name: Append missing boot params to GRUB config
   ansible.builtin.lineinfile:
     path: /etc/default/grub
     regexp: "^GRUB_CMDLINE_LINUX_DEFAULT="
-    line: 'GRUB_CMDLINE_LINUX_DEFAULT="{{ grub_cmdline }}"'
+    line: 'GRUB_CMDLINE_LINUX_DEFAULT="{{ current_grub_cmdline.stdout }} {{ missing_boot_params | join('' '') }}"'
     backup: true
-  when: "'grub' in bootloader_type.stdout"
-  notify: Update boot configuration
-
-- name: Configure kernel parameters for systemd-boot
-  ansible.builtin.lineinfile:
-    path: /etc/kernel/cmdline
-    regexp: "^root="
-    line: "{{ systemd_boot_cmdline }}"
-    create: true
-    backup: true
-  when: "'systemd-boot' in bootloader_type.stdout"
+  when:
+    - "'grub' in bootloader_type.stdout"
+    - missing_boot_params | length > 0
   notify: Update boot configuration
 
 - name: Create /etc/modules-load.d/vfio.conf
@@ -78,22 +108,16 @@
     - vbios_extraction is defined
   ignore_errors: true
 
-- name: Verify extracted VBIOS checksum
+- name: Verify VBIOS file exists
   ansible.builtin.stat:
     path: "/usr/share/kvm/{{ vbios_filename }}"
-    checksum_algorithm: sha256
   register: vbios_stat
   when: vbios_file.stat.exists or (vbios_extraction is defined and not vbios_extraction.failed | default(false))
 
-- name: Display VBIOS verification info
+- name: Display VBIOS info
   ansible.builtin.debug:
-    msg:
-      - "VBIOS file: {{ vbios_filename }}"
-      - "Size: {{ vbios_stat.stat.size | default('N/A') }} bytes (expected: {{ rom_checksums[vbios_filename].size }})"
-      - "SHA256: {{ vbios_stat.stat.checksum | default('N/A') }}"
-      - "Expected SHA256: {{ rom_checksums[vbios_filename].sha256 }}"
-      - "Match: {{ (vbios_stat.stat.checksum | default('')) == rom_checksums[vbios_filename].sha256 }}"
-  when: vbios_stat.stat is defined
+    msg: "VBIOS file: /usr/share/kvm/{{ vbios_filename }} ({{ vbios_stat.stat.size }} bytes)"
+  when: vbios_stat.stat is defined and vbios_stat.stat.exists
 
 - name: Check if AMDGopDriver.rom exists in role files
   ansible.builtin.stat:
@@ -158,14 +182,14 @@
   ansible.builtin.debug:
     msg:
       - "WARNING: AMDGopDriver.rom checksum mismatch!"
-      - "Expected SHA256: {{ rom_checksums[amdgop_rom].sha256 }}"
+      - "Expected SHA256: {{ amdgop_checksum.sha256 }}"
       - "Actual SHA256: {{ local_amdgop_stat.stat.checksum }}"
-      - "Expected size: {{ rom_checksums[amdgop_rom].size }} bytes"
+      - "Expected size: {{ amdgop_checksum.size }} bytes"
       - "Actual size: {{ local_amdgop_stat.stat.size }} bytes"
   when:
     - local_amdgop_stat.stat is defined
-    - (local_amdgop_stat.stat.checksum != rom_checksums[amdgop_rom].sha256) or
-      (local_amdgop_stat.stat.size != rom_checksums[amdgop_rom].size)
+    - (local_amdgop_stat.stat.checksum != amdgop_checksum.sha256) or
+      (local_amdgop_stat.stat.size != amdgop_checksum.size)
 
 - name: Copy AMDGopDriver.rom to /usr/share/kvm/
   ansible.builtin.copy:
@@ -179,7 +203,6 @@
   ansible.builtin.copy:
     dest: /etc/modprobe.d/blacklist-gpu.conf
     content: |
-      # Blacklist GPU drivers to ensure vfio-pci has exclusive control
       {% for driver in blacklisted_drivers %}
       blacklist {{ driver }}
       {% endfor %}

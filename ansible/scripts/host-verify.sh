@@ -2,11 +2,10 @@
 # Run verification checks against proxmox hosts
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ANSIBLE_DIR="$(dirname "$SCRIPT_DIR")"
+REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 
 ansible-playbook \
-  -i "$ANSIBLE_DIR/inventory/hosts.yml" \
-  "$ANSIBLE_DIR/site.yml" \
+  -i "$REPO_ROOT/ansible/inventory/hosts.yml" \
+  "$REPO_ROOT/ansible/site.yml" \
   --tags verify \
   "$@"

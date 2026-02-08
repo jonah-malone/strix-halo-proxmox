@@ -1,7 +1,4 @@
 ---
-# Pull and create toolbox containers defined in infrastructure.yml
-# Users can swap the guest.toolboxes list for their own workload
-
 - name: Pull toolbox images
   containers.podman.podman_image:
     name: "{{ item.image }}"
