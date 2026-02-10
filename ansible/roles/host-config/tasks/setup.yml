@@ -56,6 +56,37 @@
     - missing_boot_params | length > 0
   notify: Update boot configuration
 
+- name: Check pinned kernel
+  ansible.builtin.shell:
+    cmd: "proxmox-boot-tool kernel list | grep -A1 'Pinned kernel:' | tail -1"
+  register: current_pinned_kernel
+  changed_when: false
+  tags: [kernel]
+
+- name: Pin kernel to desired version
+  ansible.builtin.command:
+    cmd: "proxmox-boot-tool kernel pin {{ host.kernel.pin_version }}"
+  when: host.kernel.pin_version != (current_pinned_kernel.stdout | trim)
+  notify: Update boot configuration
+  tags: [kernel]
+
+- name: Find installed blocked kernels
+  ansible.builtin.shell:
+    cmd: "dpkg -l '{{ item }}' 2>/dev/null | awk '/^ii/ {print $2}'"
+  loop: "{{ host.kernel.blocked_packages }}"
+  register: blocked_kernel_packages
+  changed_when: false
+  tags: [kernel]
+
+- name: Remove blocked kernels
+  ansible.builtin.apt:
+    name: "{{ item }}"
+    state: absent
+    purge: true
+  loop: "{{ blocked_kernel_packages.results | map(attribute='stdout_lines') | flatten }}"
+  notify: Update boot configuration
+  tags: [kernel]
+
 - name: Create /etc/modules-load.d/vfio.conf
   ansible.builtin.copy:
     dest: /etc/modules-load.d/vfio.conf
@@ -102,7 +133,6 @@
   when:
     - not vbios_file.stat.exists
     - vbios_extraction is defined
-  ignore_errors: true
 
 - name: Check if AMDGopDriver.rom exists in role files
   ansible.builtin.stat:
@@ -196,6 +226,21 @@
       softdep snd_hda_intel pre: vfio-pci
     mode: "0644"
   notify: Update initramfs
+
+- name: Install GPU warmup service
+  ansible.builtin.template:
+    src: gpu-warmup.service.j2
+    dest: /etc/systemd/system/gpu-warmup.service
+    mode: "0644"
+  tags: [warmup]
+
+- name: Enable GPU warmup service
+  ansible.builtin.systemd:
+    name: gpu-warmup.service
+    enabled: true
+    daemon_reload: true
+  ignore_errors: "{{ ansible_check_mode }}" # check mode will fail because file is not created so systemd can't find the service to enable
+  tags: [warmup]
 
 - name: Discover GPU IOMMU group
   ansible.builtin.shell:

@@ -49,6 +49,34 @@ if [[ ${#MISSING_PARAMS[@]} -gt 0 ]]; then
 fi
 echo ""
 
+echo "--- KERNEL PINNING ---"
+CURRENT_PIN=$($SSH_CMD "proxmox-boot-tool kernel list | grep -A1 'Pinned kernel:' | tail -1" 2>/dev/null || echo "")
+CURRENT_PIN=$(echo "$CURRENT_PIN" | tr -d '[:space:]')
+
+if [[ -z "$CURRENT_PIN" ]]; then
+  echo "  WARNING: no kernel pinned"
+  HAS_DRIFT=1
+elif [[ "$CURRENT_PIN" == "$PIN_VERSION" ]]; then
+  echo "  ok: pinned to $PIN_VERSION"
+else
+  echo "  DRIFT: pinned to $CURRENT_PIN, expected $PIN_VERSION"
+  HAS_DRIFT=1
+fi
+
+while IFS= read -r pattern; do
+  [[ -z "$pattern" ]] && continue
+  installed=$($SSH_CMD "dpkg -l '$pattern' 2>/dev/null | awk '/^ii/ {print \$2}'" 2>/dev/null || echo "")
+  if [[ -n "$installed" ]]; then
+    while IFS= read -r pkg; do
+      echo "  BLOCKED: $pkg installed  <-- would be removed"
+      HAS_DRIFT=1
+    done <<< "$installed"
+  else
+    echo "  ok: no packages matching $pattern"
+  fi
+done <<< "$BLOCKED_PACKAGES"
+echo ""
+
 echo "--- PCI RESOURCE MAPPINGS ---"
 GPU_IOMMU=$($SSH_CMD "find /sys/kernel/iommu_groups/*/devices -name '$GPU_PCI_ID' 2>/dev/null | grep -oP 'iommu_groups/\K[0-9]+'" 2>/dev/null || echo "")
 AUDIO_IOMMU=$($SSH_CMD "find /sys/kernel/iommu_groups/*/devices -name '$AUDIO_PCI_ID' 2>/dev/null | grep -oP 'iommu_groups/\K[0-9]+'" 2>/dev/null || echo "")

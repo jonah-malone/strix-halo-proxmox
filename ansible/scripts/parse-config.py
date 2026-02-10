@@ -13,7 +13,6 @@ def main():
     with open(config_path) as f:
         cfg = yaml.safe_load(f)
 
-    # Parse INI-style Ansible inventory for first host entry
     with open(inventory_path) as f:
         for line in f:
             line = line.strip()
@@ -36,9 +35,14 @@ def main():
     print('GPU_DEVICE_ID=' + ids[0])
     print('AUDIO_DEVICE_ID=' + ids[1])
 
-    # Newline-delimited list for bash while-read loop
-    params = host['kernel']['required_boot_params']
+    kernel = host['kernel']
+    print('PIN_VERSION=' + kernel['pin_version'])
+
+    params = kernel['required_boot_params']
     print("REQUIRED_PARAMS='" + '\n'.join(params) + "'")
+
+    blocked = kernel.get('blocked_packages', [])
+    print("BLOCKED_PACKAGES='" + '\n'.join(blocked) + "'")
 
 if __name__ == '__main__':
     main()

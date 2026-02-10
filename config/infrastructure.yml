@@ -6,8 +6,8 @@ host:
 
   kernel:
     pin_version: "6.14.11-4-pve"
-    blocked_versions:
-      - "6.17*"   # Caused ISP genpd crash during warmup
+    blocked_packages:
+      - "proxmox-kernel-6.17.*-pve-signed"   # ISP genpd crash during warmup
     required_boot_params: # Boot params to verify in bootloader config (/etc/kernel/cmdline or /etc/default/grub)
       - "iommu=pt"
       - "video=efifb:off"

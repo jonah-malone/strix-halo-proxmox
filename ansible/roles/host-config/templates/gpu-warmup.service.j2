@@ -1,0 +1,13 @@
+[Unit]
+Description=GPU warmup for passthrough (unbind vfio-pci, bind amdgpu)
+After=systemd-modules-load.service
+Before=pve-guests.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo {{ host.gpu.pci_id }} > /sys/bus/pci/drivers/vfio-pci/unbind'
+ExecStart=/bin/sh -c 'echo {{ host.gpu.pci_id }} > /sys/bus/pci/drivers/amdgpu/bind'
+
+[Install]
+WantedBy=multi-user.target

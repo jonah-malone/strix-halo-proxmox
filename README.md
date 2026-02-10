@@ -46,7 +46,7 @@ The token will only be displayed once, be sure to copy it for use in `terraform.
 
 ### Host Configuration
 
-Begin by updating `/config/infrastructure.yml` to match your host. At a bare minimum, you'll need to change `host:ip` and `host:node` to align with the name/IP you specified during the initial proxmox install.
+Begin by updating `/config/infrastructure.yml` to match your host. At a bare minimum, you'll need to change `host:ip` and `host:node` to align with the name/IP you specified during the initial proxmox install. **If you are blacklisting a specific PVE version**, be sure not to end it with a wildcard. This will match the base PVE metapackage - removing that would cascade to proxmox-ve itself.
 
 Next, create a `hosts.yml` file in `ansible/inventory` and a `terraform.tfvars` file in `/terraform` - example files are provided in both locations. 
 
