@@ -209,10 +209,22 @@
   register: audio_iommu_group
   changed_when: false
 
+- name: Discover GPU subsystem-id
+  ansible.builtin.shell:
+    cmd: "cat /sys/bus/pci/devices/{{ host.gpu.pci_id }}/subsystem_vendor /sys/bus/pci/devices/{{ host.gpu.pci_id }}/subsystem_device | sed 's/0x//' | paste -sd ':'"
+  register: gpu_subsystem_id
+  changed_when: false
+
+- name: Discover audio subsystem-id
+  ansible.builtin.shell:
+    cmd: "cat /sys/bus/pci/devices/{{ host.gpu.audio_pci_id }}/subsystem_vendor /sys/bus/pci/devices/{{ host.gpu.audio_pci_id }}/subsystem_device | sed 's/0x//' | paste -sd ':'"
+  register: audio_subsystem_id
+  changed_when: false
+
 - name: Build desired PCI map strings
   ansible.builtin.set_fact:
-    gpu_desired_map: "id={{ host.gpu.device_ids.split(',')[0] }},node={{ host.node }},path={{ host.gpu.pci_id }},iommugroup={{ gpu_iommu_group.stdout | trim }}"
-    audio_desired_map: "id={{ host.gpu.device_ids.split(',')[1] }},node={{ host.node }},path={{ host.gpu.audio_pci_id }},iommugroup={{ audio_iommu_group.stdout | trim }}"
+    gpu_desired_map: "id={{ host.gpu.device_ids.split(',')[0] }},node={{ host.node }},path={{ host.gpu.pci_id }},iommugroup={{ gpu_iommu_group.stdout | trim }},subsystem-id={{ gpu_subsystem_id.stdout | trim }}"
+    audio_desired_map: "id={{ host.gpu.device_ids.split(',')[1] }},node={{ host.node }},path={{ host.gpu.audio_pci_id }},iommugroup={{ audio_iommu_group.stdout | trim }},subsystem-id={{ audio_subsystem_id.stdout | trim }}"
 
 - name: Check GPU PCI resource mapping
   ansible.builtin.command:

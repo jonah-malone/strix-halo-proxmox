@@ -80,8 +80,7 @@ int main(int argc, char** argv)
 
     printf("AMD VBIOS Extraction Tool (VFCT Method)\n");
     printf("========================================\n\n");
-
-    // Open VFCT ACPI table
+    
     if (!(fp_vfct = fopen("/sys/firmware/acpi/tables/VFCT", "r"))) {
         fprintf(stderr, "Error: Cannot open /sys/firmware/acpi/tables/VFCT: %s\n", strerror(errno));
         fprintf(stderr, "\nPossible reasons:\n");
@@ -92,15 +91,13 @@ int main(int argc, char** argv)
         fprintf(stderr, "\nPlease run with sudo: sudo %s\n", argv[0]);
         return 1;
     }
-
-    // Allocate memory for VFCT header
+    
     if (!(pvfct = malloc(sizeof(UEFI_ACPI_VFCT)))) {
         fprintf(stderr, "Error: Failed to allocate memory: %s\n", strerror(errno));
         fclose(fp_vfct);
         return 1;
     }
 
-    // Read VFCT header
     if (sizeof(UEFI_ACPI_VFCT) != fread(pvfct, 1, sizeof(UEFI_ACPI_VFCT), fp_vfct)) {
         fprintf(stderr, "Error: Failed to read VFCT header\n");
         free(pvfct);
@@ -115,15 +112,13 @@ int main(int argc, char** argv)
     printf("  Table Length: %u bytes\n", tbl_size);
     printf("  VBIOS Image Offset: 0x%x\n", offset);
     printf("\n");
-
-    // Reallocate memory for full VFCT table
+    
     if (!(pvfct = realloc(pvfct, tbl_size))) {
         fprintf(stderr, "Error: Failed to reallocate memory: %s\n", strerror(errno));
         fclose(fp_vfct);
         return 1;
     }
-
-    // Read remaining VFCT data
+    
     if (tbl_size - sizeof(UEFI_ACPI_VFCT) != fread(pvfct + 1, 1, tbl_size - sizeof(UEFI_ACPI_VFCT), fp_vfct)) {
         fprintf(stderr, "Error: Failed to read VFCT body\n");
         free(pvfct);
@@ -134,13 +129,11 @@ int main(int argc, char** argv)
     fclose(fp_vfct);
 
     printf("Extracting VBIOS images...\n\n");
-
-    // Parse VBIOS images from VFCT table
+    
     while (offset < tbl_size) {
         GOP_VBIOS_CONTENT* vbios = (GOP_VBIOS_CONTENT*)((char*)pvfct + offset);
         VFCT_IMAGE_HEADER* vhdr = &vbios->VbiosHeader;
-
-        // End of VBIOS images
+        
         if (!vhdr->ImageLength)
             break;
 
@@ -177,8 +170,7 @@ int main(int argc, char** argv)
     }
 
     free(pvfct);
-
-    // Print summary
+    
     printf("========================================\n");
     printf("Summary:\n");
     printf("  Successfully extracted: %d VBIOS file(s)\n", extracted_count);

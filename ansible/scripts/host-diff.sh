@@ -52,10 +52,12 @@ echo ""
 echo "--- PCI RESOURCE MAPPINGS ---"
 GPU_IOMMU=$($SSH_CMD "find /sys/kernel/iommu_groups/*/devices -name '$GPU_PCI_ID' 2>/dev/null | grep -oP 'iommu_groups/\K[0-9]+'" 2>/dev/null || echo "")
 AUDIO_IOMMU=$($SSH_CMD "find /sys/kernel/iommu_groups/*/devices -name '$AUDIO_PCI_ID' 2>/dev/null | grep -oP 'iommu_groups/\K[0-9]+'" 2>/dev/null || echo "")
+GPU_SUBSYSTEM=$($SSH_CMD "cat /sys/bus/pci/devices/$GPU_PCI_ID/subsystem_vendor /sys/bus/pci/devices/$GPU_PCI_ID/subsystem_device | sed 's/0x//' | paste -sd ':'" 2>/dev/null || echo "")
+AUDIO_SUBSYSTEM=$($SSH_CMD "cat /sys/bus/pci/devices/$AUDIO_PCI_ID/subsystem_vendor /sys/bus/pci/devices/$AUDIO_PCI_ID/subsystem_device | sed 's/0x//' | paste -sd ':'" 2>/dev/null || echo "")
 
 check_pci_mapping() {
-  local name="$1" desired_id="$2" desired_path="$3" desired_iommu="$4"
-  local desired_map="id=${desired_id},node=${NODE},path=${desired_path},iommugroup=${desired_iommu}"
+  local name="$1" desired_id="$2" desired_path="$3" desired_iommu="$4" desired_subsystem="$5"
+  local desired_map="id=${desired_id},node=${NODE},path=${desired_path},iommugroup=${desired_iommu},subsystem-id=${desired_subsystem}"
 
   local current
   current=$($SSH_CMD "pvesh get /cluster/mapping/pci/$name --output-format json 2>/dev/null" 2>/dev/null || echo "")
@@ -74,13 +76,13 @@ check_pci_mapping() {
 }
 
 if [[ -n "$GPU_IOMMU" ]]; then
-  check_pci_mapping "$GPU_MAPPING" "$GPU_DEVICE_ID" "$GPU_PCI_ID" "$GPU_IOMMU"
+  check_pci_mapping "$GPU_MAPPING" "$GPU_DEVICE_ID" "$GPU_PCI_ID" "$GPU_IOMMU" "$GPU_SUBSYSTEM"
 else
   echo "  $GPU_MAPPING: WARNING: could not discover IOMMU group for $GPU_PCI_ID"
 fi
 
 if [[ -n "$AUDIO_IOMMU" ]]; then
-  check_pci_mapping "$AUDIO_MAPPING" "$AUDIO_DEVICE_ID" "$AUDIO_PCI_ID" "$AUDIO_IOMMU"
+  check_pci_mapping "$AUDIO_MAPPING" "$AUDIO_DEVICE_ID" "$AUDIO_PCI_ID" "$AUDIO_IOMMU" "$AUDIO_SUBSYSTEM"
 else
   echo "  $AUDIO_MAPPING: WARNING: could not discover IOMMU group for $AUDIO_PCI_ID"
 fi

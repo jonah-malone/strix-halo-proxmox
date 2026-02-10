@@ -38,7 +38,7 @@ def main():
 
     # Newline-delimited list for bash while-read loop
     params = host['kernel']['required_boot_params']
-    print('REQUIRED_PARAMS=' + repr('\n'.join(params)))
+    print("REQUIRED_PARAMS='" + '\n'.join(params) + "'")
 
 if __name__ == '__main__':
     main()
