@@ -47,7 +47,6 @@ resource "proxmox_virtual_environment_vm" "fedora" {
   }
 
   cdrom {
-    enabled   = true
     file_id   = proxmox_virtual_environment_download_file.fedora_iso.id
     interface = "ide2"
   }

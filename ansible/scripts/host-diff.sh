@@ -5,9 +5,24 @@ REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 CONFIG="$REPO_ROOT/config/infrastructure.yml"
 INVENTORY="$REPO_ROOT/ansible/inventory/hosts.yml"
 
+VERBOSE=0
+PASSTHROUGH_ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --verbose|-v) VERBOSE=1 ;;
+    *) PASSTHROUGH_ARGS+=("$arg") ;;
+  esac
+done
+
 eval "$(python3 "$REPO_ROOT/ansible/scripts/parse-config.py" "$CONFIG" "$INVENTORY")"
 
 SSH_CMD="ssh -o ConnectTimeout=5 -o BatchMode=yes ${REMOTE_USER}@${REMOTE_HOST}"
+
+if ! $SSH_CMD true 2>/dev/null; then
+  echo "ERROR: Cannot connect to ${REMOTE_USER}@${REMOTE_HOST}"
+  echo "Check that the host is reachable and SSH keys are configured."
+  exit 1
+fi
 
 echo "=========================================="
 echo "HOST-CONFIG DIFF (${REMOTE_HOST})"
@@ -116,17 +131,20 @@ else
 fi
 echo ""
 
-echo "--- ANSIBLE CHECK MODE (file-based tasks) ---"
-echo ""
+if [[ $VERBOSE -eq 1 ]]; then
+  echo "--- ANSIBLE CHECK MODE (file-based tasks) ---"
+  echo ""
 
-ansible-playbook \
-  -i "$INVENTORY" \
-  "$REPO_ROOT/ansible/site.yml" \
-  --tags setup \
-  --check --diff \
-  "$@"
+  ansible-playbook \
+    -i "$INVENTORY" \
+    "$REPO_ROOT/ansible/site.yml" \
+    --tags setup \
+    --check --diff \
+    "${PASSTHROUGH_ARGS[@]}"
 
-echo ""
+  echo ""
+fi
+
 echo "=========================================="
 if [[ $HAS_DRIFT -eq 1 ]]; then
   echo "DRIFT DETECTED — run setup to converge"
