@@ -1,0 +1,27 @@
+host:
+  node: pve00
+  proxmox_version: "9.1.5"
+  storage: lvm-thin
+  local_datastore_content:
+    - backup
+    - import
+    - iso
+    - vztmpl
+    - snippets
+
+  kernel:
+    pin_version: "6.14.11-4-pve"
+    blocked_packages:
+      - "proxmox-kernel-6.17.*-pve-signed"   # ISP genpd crash during warmup
+    required_boot_params:
+      - "iommu=pt"
+      - "video=efifb:off"
+      - "initcall_blacklist=sysfb_init"
+      # Note, some boards (e.g. Framework Desktop) enable IOMMU in BIOS, so amd_iommu=on isn't necessarily needed here
+
+  gpu:
+    pci_id: "0000:c1:00.0"
+    audio_pci_id: "0000:c1:00.1"
+    device_ids: "1002:1586,1002:1640"
+    gpu_mapping: "strix-halo-gpu"
+    audio_mapping: "strix-halo-audio"

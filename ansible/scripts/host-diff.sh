@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
-CONFIG="$REPO_ROOT/config/infrastructure.yml"
+CONFIG="$REPO_ROOT/config/host.yml"
 INVENTORY="$REPO_ROOT/ansible/inventory/hosts.yml"
 
 VERBOSE=0
@@ -137,7 +137,7 @@ if [[ $VERBOSE -eq 1 ]]; then
 
   ansible-playbook \
     -i "$INVENTORY" \
-    "$REPO_ROOT/ansible/site.yml" \
+    "$REPO_ROOT/ansible/host-setup.yml" \
     --tags setup \
     --check --diff \
     "${PASSTHROUGH_ARGS[@]}"

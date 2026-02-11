@@ -1,7 +1,15 @@
 .idea
-hosts.yml
 terraform.tfvars
-config/infrastructure.yml
+
+# Secrets (IPs, SSH keys)
+config/secrets.yml
+
+# Per-VM config (user-specific VM IDs, settings)
+config/vms/*.yml
+
+# Inventory (real IPs)
+ansible/inventory/hosts.yml
+ansible/inventory/guests.yml
 
 # Terraform
 *.tfstate
@@ -12,4 +20,3 @@ terraform.tfstate*
 
 #Intermediate AI stuff
 CLAUDE.md
-

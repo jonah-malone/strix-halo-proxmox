@@ -1,0 +1,20 @@
+vm:
+  id: 103
+  name: cpu-only
+  cores: 4
+  memory_mb: 8192
+  disk_gb: 64
+  cloud_image_url: "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-43-1.6.x86_64.qcow2"
+  cloud_init:
+    username: fedora
+    hostname: cpu-only
+    ssh_public_keys:
+      - "ssh-ed25519 AAAA... user@host"
+
+guest:
+  os: "Fedora 43"
+  containers: []
+  packages:
+    - qemu-guest-agent
+    - podman
+    - python3-pip

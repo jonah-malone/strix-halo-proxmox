@@ -232,7 +232,7 @@
   ansible.builtin.copy:
     dest: /etc/modprobe.d/vfio.conf
     content: |
-      options vfio-pci ids={{ gpu_pci_ids }} disable_vga=1
+      options vfio-pci ids={{ host.gpu.device_ids }} disable_vga=1
       softdep amdgpu pre: vfio-pci
       softdep snd_hda_intel pre: vfio-pci
     mode: "0644"

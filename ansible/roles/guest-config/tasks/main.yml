@@ -4,6 +4,16 @@
   tags:
     - packages
 
+- name: Import kernel tasks
+  ansible.builtin.import_tasks: kernel.yml
+  tags:
+    - kernel
+
+- name: Flush handlers (reboot if kernel changed)
+  ansible.builtin.meta: flush_handlers
+  tags:
+    - kernel
+
 - name: Import container tasks
   ansible.builtin.import_tasks: containers.yml
   tags:

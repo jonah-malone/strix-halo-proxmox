@@ -1,0 +1,5 @@
+---
+- name: Reboot for new kernel
+  ansible.builtin.reboot:
+    msg: "Rebooting for kernel update"
+    reboot_timeout: 300

@@ -1,6 +1,4 @@
 ---
-gpu_pci_ids: "1002:1586,1002:1640"
-
 vbios_filename: "vbios_1002_1586.bin"
 amdgop_rom: "AMDGopDriver.rom"
 

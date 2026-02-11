@@ -1,0 +1,8 @@
+- name: Configure guest VMs
+  hosts: guest_vms
+  become: true
+  vars_files:
+    - "../config/vms/{{ inventory_hostname }}.yml"
+    - ../config/secrets.yml
+  roles:
+    - guest-config

@@ -152,7 +152,7 @@
       - ""
       - "8. MODPROBE CONFIGURATION FILES:"
       - "   /etc/modprobe.d/vfio.conf:"
-      - "   {{ '  ✅ ids=' + gpu_pci_ids if ('ids=' + gpu_pci_ids in vfio_conf_content.stdout) else '  ❌ GPU PCI IDs MISSING' }}"
+      - "   {{ '  ✅ ids=' + host.gpu.device_ids if ('ids=' + host.gpu.device_ids in vfio_conf_content.stdout) else '  ❌ GPU PCI IDs MISSING' }}"
       - "   {{ '  ✅ disable_vga=1' if ('disable_vga=1' in vfio_conf_content.stdout) else '  ❌ disable_vga=1 MISSING' }}"
       - "   {{ '  ✅ softdep amdgpu pre: vfio-pci' if ('softdep amdgpu pre: vfio-pci' in vfio_conf_content.stdout) else '  ❌ softdep amdgpu MISSING' }}"
       - "   {{ '  ✅ softdep snd_hda_intel pre: vfio-pci' if ('softdep snd_hda_intel pre: vfio-pci' in vfio_conf_content.stdout) else '  ❌ softdep snd_hda_intel MISSING' }}"

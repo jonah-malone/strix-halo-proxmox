@@ -23,6 +23,6 @@ provider "proxmox" {
 
   ssh {
     agent    = true
-    username = "root" # SSH to Proxmox host for disk operations; requires ssh-agent with host key loaded
+    username = "root" # bpg/proxmox provider requires SSH for disk import operations (API doesn't support this); needs ssh-agent with host key
   }
 }

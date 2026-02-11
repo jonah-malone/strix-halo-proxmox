@@ -1,0 +1,8 @@
+- name: Configure Proxmox host
+  hosts: proxmox_hosts
+  become: true
+  vars_files:
+    - ../config/host.yml
+    - ../config/secrets.yml
+  roles:
+    - host-config

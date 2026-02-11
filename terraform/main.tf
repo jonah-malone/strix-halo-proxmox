@@ -1,5 +1,9 @@
 locals {
-  config = yamldecode(file("../config/infrastructure.yml"))
+  secrets = yamldecode(file("../config/secrets.yml"))
+  config  = merge(
+    yamldecode(file("../config/host.yml")),
+    yamldecode(file("../config/vms/fedora-cloud.yml"))
+  )
 }
 
 resource "proxmox_virtual_environment_download_file" "fedora_cloud" {
@@ -26,7 +30,7 @@ resource "proxmox_virtual_environment_file" "cloud_config" {
         sudo: ALL=(ALL) NOPASSWD:ALL
         shell: /bin/bash
         lock_passwd: true
-        ssh_authorized_keys: ${jsonencode(local.config.vm.cloud_init.ssh_public_keys)}
+        ssh_authorized_keys: ${jsonencode(local.secrets.ssh_public_keys)}
     packages: ${jsonencode(local.config.guest.packages)}
     runcmd:
       - systemctl enable --now qemu-guest-agent

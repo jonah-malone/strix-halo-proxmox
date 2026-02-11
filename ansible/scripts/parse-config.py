@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Parse infrastructure.yml and Ansible inventory, emit shell variables."""
+"""Parse host.yml and Ansible inventory, emit shell variables for host-diff.sh."""
 import sys
 import yaml
 
 def main():
     if len(sys.argv) != 3:
-        print(f"Usage: {sys.argv[0]} <infrastructure.yml> <inventory>", file=sys.stderr)
+        print(f"Usage: {sys.argv[0]} <host.yml> <inventory>", file=sys.stderr)
         sys.exit(1)
 
     config_path, inventory_path = sys.argv[1], sys.argv[2]
