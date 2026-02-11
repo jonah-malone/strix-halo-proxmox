@@ -3,6 +3,12 @@ host:
   node: pve00
   proxmox_version: "9.1.5"
   storage: lvm-thin  # lvm-thin or zfs
+  local_datastore_content:
+    - backup
+    - import
+    - iso
+    - vztmpl
+    - snippets
 
   kernel:
     pin_version: "6.14.11-4-pve"
@@ -22,12 +28,17 @@ host:
     audio_mapping: "strix-halo-audio"
 
 vm:
-  id: 101
-  name: fedora-server
+  id: 102
+  name: fedora-cloud
   cores: 8
   memory_mb: 114688
   disk_gb: 256
-  iso_url: "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Server/x86_64/iso/Fedora-Server-dvd-x86_64-43-1.6.iso"
+  cloud_image_url: "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-43-1.6.x86_64.qcow2"
+  cloud_init:
+    username: fedora
+    hostname: fedora-cloud
+    ssh_public_keys:
+      - "ssh-ed25519 AAAA... user@host"
 
 # Guest VM Config
 guest:
@@ -39,14 +50,15 @@ guest:
     target_version: "20260110"
     blocked_versions:
       - "20251125"  # breaks ROCm on Strix Halo (instability/crashes)
-  toolboxes:
+  containers:
     - name: vulkan-radv
       image: "docker.io/kyuz0/amd-strix-halo-toolboxes:vulkan-radv"
-      description: "Vulkan RADV toolbox for GPU compute"
+      description: "Vulkan RADV container for GPU compute"
     # - name: rocm
     #   image: "docker.io/kyuz0/amd-strix-halo-toolboxes:rocm"
-    #   description: "ROCm toolbox for HIP/OpenCL workloads"
+    #   description: "ROCm container for HIP/OpenCL workloads"
   packages:
+    - qemu-guest-agent
     - podman
     - toolbox
     - python3-pip

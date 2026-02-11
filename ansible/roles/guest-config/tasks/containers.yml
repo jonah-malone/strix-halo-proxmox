@@ -1,9 +1,9 @@
 ---
-- name: Pull toolbox images
+- name: Pull container images
   containers.podman.podman_image:
     name: "{{ item.image }}"
     state: present
-  loop: "{{ guest.toolboxes }}"
+  loop: "{{ guest.containers }}"
   loop_control:
     label: "{{ item.name }}"
 

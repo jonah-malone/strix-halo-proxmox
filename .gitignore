@@ -1,6 +1,7 @@
 .idea
 hosts.yml
 terraform.tfvars
+config/infrastructure.yml
 
 # Terraform
 *.tfstate

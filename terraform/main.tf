@@ -2,11 +2,37 @@ locals {
   config = yamldecode(file("../config/infrastructure.yml"))
 }
 
-resource "proxmox_virtual_environment_download_file" "fedora_iso" {
-  content_type = "iso"
+resource "proxmox_virtual_environment_download_file" "fedora_cloud" {
+  content_type = "import"
   datastore_id = "local"
   node_name    = local.config.host.node
-  url          = local.config.vm.iso_url
+  url          = local.config.vm.cloud_image_url
+  file_name    = "fedora-cloud-43.qcow2"
+}
+
+resource "proxmox_virtual_environment_file" "cloud_config" {
+  content_type = "snippets"
+  datastore_id = "local"
+  node_name    = local.config.host.node
+
+  source_raw {
+    data = <<-EOF
+    #cloud-config
+    hostname: ${local.config.vm.cloud_init.hostname}
+    manage_etc_hosts: true
+    users:
+      - name: ${local.config.vm.cloud_init.username}
+        groups: wheel
+        sudo: ALL=(ALL) NOPASSWD:ALL
+        shell: /bin/bash
+        lock_passwd: true
+        ssh_authorized_keys: ${jsonencode(local.config.vm.cloud_init.ssh_public_keys)}
+    packages: ${jsonencode(local.config.guest.packages)}
+    runcmd:
+      - systemctl enable --now qemu-guest-agent
+    EOF
+    file_name = "vm-${local.config.vm.id}-cloud-init.yaml"
+  }
 }
 
 resource "proxmox_virtual_environment_vm" "fedora" {
@@ -46,17 +72,23 @@ resource "proxmox_virtual_environment_vm" "fedora" {
     pre_enrolled_keys = true
   }
 
-  cdrom {
-    file_id   = proxmox_virtual_environment_download_file.fedora_iso.id
-    interface = "ide2"
-  }
-
   disk {
     datastore_id = "local-lvm"
     interface    = "scsi0"
     size         = local.config.vm.disk_gb
     discard      = "on"
     iothread     = true
+    import_from  = proxmox_virtual_environment_download_file.fedora_cloud.id
+  }
+
+  initialization {
+    datastore_id      = "local-lvm"
+    user_data_file_id = proxmox_virtual_environment_file.cloud_config.id
+    ip_config {
+      ipv4 {
+        address = "dhcp"
+      }
+    }
   }
 
   network_device {
@@ -81,5 +113,5 @@ resource "proxmox_virtual_environment_vm" "fedora" {
     rombar   = true
   }
 
-  boot_order = ["scsi0", "ide2", "net0"]
+  boot_order = ["scsi0", "net0"]
 }

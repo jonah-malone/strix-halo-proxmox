@@ -1,4 +1,15 @@
 ---
+- name: Check local datastore content types
+  ansible.builtin.shell:
+    cmd: "pvesm status --storage local --output-format json | python3 -c \"import sys,json; print(json.load(sys.stdin)[0].get('content',''))\""
+  register: local_datastore_content
+  changed_when: false
+
+- name: Enable required content types on local datastore
+  ansible.builtin.command:
+    cmd: "pvesm set local --content {{ host.local_datastore_content | join(',') }}"
+  when: "host.local_datastore_content | join(',') != local_datastore_content.stdout"
+
 - name: Detect bootloader type
   ansible.builtin.shell:
     cmd: proxmox-boot-tool status 2>/dev/null | grep -q 'grub' && echo 'grub' || echo 'systemd-boot'

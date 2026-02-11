@@ -23,6 +23,6 @@ provider "proxmox" {
 
   ssh {
     agent    = true
-    username = "root" # this assumes your SSH key is already loaded and the ssh agent is running. 
+    username = "root" # SSH to Proxmox host for disk operations; requires ssh-agent with host key loaded
   }
 }

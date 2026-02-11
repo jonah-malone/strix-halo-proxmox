@@ -4,7 +4,7 @@
   tags:
     - packages
 
-- name: Import toolbox tasks
-  ansible.builtin.import_tasks: toolboxes.yml
+- name: Import container tasks
+  ansible.builtin.import_tasks: containers.yml
   tags:
-    - toolboxes
+    - containers
