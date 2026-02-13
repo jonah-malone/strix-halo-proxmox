@@ -1,7 +1,11 @@
 ---
+- name: Update apt package lists
+  ansible.builtin.apt:
+    update_cache: true
+
 - name: Check local datastore content types
   ansible.builtin.shell:
-    cmd: "pvesm status --storage local --output-format json | python3 -c \"import sys,json; print(json.load(sys.stdin)[0].get('content',''))\""
+    cmd: "pvesh get /storage/local --output-format json | python3 -c \"import sys,json; print(json.load(sys.stdin).get('content',''))\""
   register: local_datastore_content
   changed_when: false
 
@@ -12,21 +16,46 @@
 
 - name: Detect bootloader type
   ansible.builtin.shell:
-    cmd: proxmox-boot-tool status 2>/dev/null | grep -q 'grub' && echo 'grub' || echo 'systemd-boot'
+    cmd: dpkg -l grub-efi-amd64 grub-pc 2>/dev/null | grep -q '^ii' && echo 'grub' || echo 'systemd-boot'
   register: bootloader_type
   changed_when: false
   failed_when: false
+
+- name: Check if /etc/kernel/cmdline exists
+  ansible.builtin.stat:
+    path: /etc/kernel/cmdline
+  register: kernel_cmdline_file
+  when: "'systemd-boot' in bootloader_type.stdout"
 
 - name: Read current /etc/kernel/cmdline
   ansible.builtin.slurp:
     src: /etc/kernel/cmdline
   register: current_cmdline_b64
-  when: "'systemd-boot' in bootloader_type.stdout"
+  when:
+    - "'systemd-boot' in bootloader_type.stdout"
+    - kernel_cmdline_file.stat.exists
 
 - name: Parse current cmdline
   ansible.builtin.set_fact:
     current_cmdline: "{{ (current_cmdline_b64.content | b64decode).strip() }}"
-  when: "'systemd-boot' in bootloader_type.stdout"
+  when:
+    - "'systemd-boot' in bootloader_type.stdout"
+    - kernel_cmdline_file.stat.exists
+
+- name: Read live cmdline as baseline (fresh install)
+  ansible.builtin.slurp:
+    src: /proc/cmdline
+  register: proc_cmdline_b64
+  when:
+    - "'systemd-boot' in bootloader_type.stdout"
+    - not kernel_cmdline_file.stat.exists
+
+- name: Parse live cmdline as baseline
+  ansible.builtin.set_fact:
+    current_cmdline: "{{ (proc_cmdline_b64.content | b64decode).strip() }}"
+  when:
+    - "'systemd-boot' in bootloader_type.stdout"
+    - not kernel_cmdline_file.stat.exists
 
 - name: Determine missing boot params (systemd-boot)
   ansible.builtin.set_fact:
@@ -67,11 +96,32 @@
     - missing_boot_params | length > 0
   notify: Update boot configuration
 
+- name: Check grub.cfg matches /etc/default/grub
+  ansible.builtin.shell:
+    cmd: grep -q 'iommu=pt' /boot/grub/grub.cfg
+  register: grub_cfg_check
+  changed_when: grub_cfg_check.rc != 0
+  failed_when: false
+  when: "'grub' in bootloader_type.stdout"
+  notify: Update boot configuration
+
+- name: Install gcc for VBIOS extraction
+  ansible.builtin.apt:
+    name: gcc
+    state: present
+
 - name: Check pinned kernel
   ansible.builtin.shell:
     cmd: "proxmox-boot-tool kernel list | grep -A1 'Pinned kernel:' | tail -1"
   register: current_pinned_kernel
   changed_when: false
+  tags: [kernel]
+
+- name: Install pinned kernel package
+  ansible.builtin.apt:
+    name: "proxmox-kernel-{{ host.kernel.pin_version }}-signed"
+    state: present
+  when: host.kernel.pin_version != (current_pinned_kernel.stdout | trim)
   tags: [kernel]
 
 - name: Pin kernel to desired version
@@ -89,13 +139,18 @@
   changed_when: false
   tags: [kernel]
 
-- name: Remove blocked kernels
-  ansible.builtin.apt:
-    name: "{{ item }}"
-    state: absent
-    purge: true
-  loop: "{{ blocked_kernel_packages.results | map(attribute='stdout_lines') | flatten }}"
+- name: Remove blocked kernels (dpkg bypasses apt dependency substitution)
+  ansible.builtin.shell:
+    cmd: "dpkg --purge --force-depends {{ blocked_kernel_packages.results | map(attribute='stdout_lines') | flatten | join(' ') }}"
+  when: blocked_kernel_packages.results | map(attribute='stdout_lines') | flatten | length > 0
   notify: Update boot configuration
+  tags: [kernel]
+
+- name: Hold blocked kernel metapackages
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: "{{ host.kernel.blocked_metapackages | default([]) }}"
   tags: [kernel]
 
 - name: Create /etc/modules-load.d/vfio.conf
@@ -250,7 +305,7 @@
     name: gpu-warmup.service
     enabled: true
     daemon_reload: true
-  ignore_errors: "{{ ansible_check_mode }}" # check mode will fail because file is not created so systemd can't find the service to enable
+  ignore_errors: "{{ ansible_check_mode }}" # service file not on disk in check mode
   tags: [warmup]
 
 - name: Discover GPU IOMMU group

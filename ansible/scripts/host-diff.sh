@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 CONFIG="$REPO_ROOT/config/host.yml"
-INVENTORY="$REPO_ROOT/ansible/inventory/hosts.yml"
+INVENTORY="$REPO_ROOT/ansible/inventory/inventory.py"
 
 VERBOSE=0
 PASSTHROUGH_ARGS=()
@@ -14,7 +14,7 @@ for arg in "$@"; do
   esac
 done
 
-eval "$(python3 "$REPO_ROOT/ansible/scripts/parse-config.py" "$CONFIG" "$INVENTORY")"
+eval "$(python3 "$REPO_ROOT/ansible/scripts/parse-config.py" "$CONFIG" "$REPO_ROOT/config/secrets.yml")"
 
 SSH_CMD="ssh -o ConnectTimeout=5 -o BatchMode=yes ${REMOTE_USER}@${REMOTE_HOST}"
 
@@ -33,7 +33,7 @@ HAS_DRIFT=0
 
 echo "--- BOOT PARAMETERS ---"
 
-BOOTLOADER=$($SSH_CMD "proxmox-boot-tool status 2>/dev/null | grep -q 'grub' && echo 'grub' || echo 'systemd-boot'" 2>/dev/null)
+BOOTLOADER=$($SSH_CMD "dpkg -l grub-efi-amd64 grub-pc 2>/dev/null | grep -q '^ii' && echo 'grub' || echo 'systemd-boot'" 2>/dev/null)
 
 if [[ "$BOOTLOADER" == "systemd-boot" ]]; then
   CURRENT_CMDLINE=$($SSH_CMD "cat /etc/kernel/cmdline" 2>/dev/null)

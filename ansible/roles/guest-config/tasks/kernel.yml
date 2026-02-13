@@ -1,8 +1,4 @@
 ---
-# Install a specific kernel version from Koji (for superseded kernels not in Fedora repos)
-# Only installs core RPMs: kernel, kernel-core, kernel-modules, kernel-modules-core, kernel-modules-extra
-# Debug/selftests/UKI packages cause conflicts and are excluded.
-
 - name: Check if target kernel is already installed
   ansible.builtin.command:
     cmd: "rpm -q kernel-{{ guest.kernel.target_version }}.fc43.x86_64"

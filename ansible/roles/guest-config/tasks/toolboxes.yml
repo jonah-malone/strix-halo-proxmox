@@ -1,0 +1,36 @@
+---
+- name: Enable lingering for user (services start at boot without login)
+  ansible.builtin.command:
+    cmd: "loginctl enable-linger {{ vm.cloud_init.username }}"
+  changed_when: false
+  when: guest.services | default([]) | length > 0
+
+- name: Create user systemd directory
+  ansible.builtin.file:
+    path: "/home/{{ vm.cloud_init.username }}/.config/systemd/user"
+    state: directory
+    owner: "{{ vm.cloud_init.username }}"
+    group: "{{ vm.cloud_init.username }}"
+    mode: "0755"
+  when: guest.services | default([]) | length > 0
+
+- name: Create systemd user service files
+  ansible.builtin.template:
+    src: toolbox-service.j2
+    dest: "/home/{{ vm.cloud_init.username }}/.config/systemd/user/{{ item.name }}.service"
+    owner: "{{ vm.cloud_init.username }}"
+    group: "{{ vm.cloud_init.username }}"
+    mode: "0644"
+  loop: "{{ guest.services | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Enable and start user services
+  ansible.builtin.shell:
+    cmd: >-
+      machinectl shell {{ vm.cloud_init.username }}@ /bin/bash -c
+      'systemctl --user daemon-reload &&
+       systemctl --user enable --now {{ item.name }}'
+  loop: "{{ guest.services | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"

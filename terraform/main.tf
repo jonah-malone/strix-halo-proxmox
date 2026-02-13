@@ -2,7 +2,7 @@ locals {
   secrets = yamldecode(file("../config/secrets.yml"))
   config  = merge(
     yamldecode(file("../config/host.yml")),
-    yamldecode(file("../config/vms/fedora-cloud.yml"))
+    yamldecode(file("../config/vms/${var.vm_config}.yml"))
   )
 }
 
@@ -11,7 +11,7 @@ resource "proxmox_virtual_environment_download_file" "fedora_cloud" {
   datastore_id = "local"
   node_name    = local.config.host.node
   url          = local.config.vm.cloud_image_url
-  file_name    = "fedora-cloud-43.qcow2"
+  file_name    = "${local.config.vm.name}.qcow2"
 }
 
 resource "proxmox_virtual_environment_file" "cloud_config" {
@@ -44,7 +44,7 @@ resource "proxmox_virtual_environment_vm" "fedora" {
   vm_id     = local.config.vm.id
   name      = local.config.vm.name
 
-  on_boot = false # warmup procedure must run before VM start
+  on_boot = try(local.config.vm.gpu_passthrough, false) ? false : true # GPU VMs need warmup before start
 
   agent {
     enabled = true
@@ -90,7 +90,8 @@ resource "proxmox_virtual_environment_vm" "fedora" {
     user_data_file_id = proxmox_virtual_environment_file.cloud_config.id
     ip_config {
       ipv4 {
-        address = "dhcp"
+        address = local.config.vm.network.address
+        gateway = local.config.vm.network.gateway
       }
     }
   }
@@ -101,20 +102,27 @@ resource "proxmox_virtual_environment_vm" "fedora" {
     firewall = true
   }
 
-  hostpci {
-    device   = "hostpci0"
-    mapping  = local.config.host.gpu.gpu_mapping
-    pcie     = true
-    rom_file = "vbios_1002_1586.bin"
-    rombar   = true
-  }
-
-  hostpci {
-    device   = "hostpci1"
-    mapping  = local.config.host.gpu.audio_mapping
-    pcie     = true
-    rom_file = "AMDGopDriver.rom"
-    rombar   = true
+  dynamic "hostpci" {
+    for_each = try(local.config.vm.gpu_passthrough, false) ? [
+      {
+        device   = "hostpci0"
+        mapping  = local.config.host.gpu.gpu_mapping
+        rom_file = "vbios_1002_1586.bin"
+      },
+      {
+        device   = "hostpci1"
+        mapping  = local.config.host.gpu.audio_mapping
+        rom_file = "AMDGopDriver.rom"
+      }
+    ] : []
+    content {
+      device   = hostpci.value.device
+      mapping  = hostpci.value.mapping
+      pcie     = true
+      rom_file = hostpci.value.rom_file
+      rombar   = true
+      xvga     = false
+    }
   }
 
   boot_order = ["scsi0", "net0"]

@@ -1,7 +1,7 @@
 ---
 - name: Detect bootloader type
   ansible.builtin.shell:
-    cmd: proxmox-boot-tool status 2>/dev/null | grep -q 'grub' && echo 'grub' || echo 'systemd-boot'
+    cmd: dpkg -l grub-efi-amd64 grub-pc 2>/dev/null | grep -q '^ii' && echo 'grub' || echo 'systemd-boot'
   register: bootloader_type
   changed_when: false
   failed_when: false
@@ -37,28 +37,28 @@
 
 - name: Check GPU driver binding
   ansible.builtin.shell:
-    cmd: lspci -nnk -d 1002:1586 | grep -E "Kernel driver in use|Kernel modules"
+    cmd: lspci -nnk -d {{ host.gpu.device_ids.split(',')[0] }} | grep -E "Kernel driver in use|Kernel modules"
   register: gpu_driver
   changed_when: false
   failed_when: false
 
 - name: Extract GPU driver in use
   ansible.builtin.shell:
-    cmd: lspci -nnk -d 1002:1586 | grep "Kernel driver in use" | awk '{print $5}'
+    cmd: lspci -nnk -d {{ host.gpu.device_ids.split(',')[0] }} | grep "Kernel driver in use" | awk '{print $5}'
   register: gpu_driver_name
   changed_when: false
   failed_when: false
 
 - name: Check audio device driver binding
   ansible.builtin.shell:
-    cmd: lspci -nnk -d 1002:1640 | grep -E "Kernel driver in use|Kernel modules"
+    cmd: lspci -nnk -d {{ host.gpu.device_ids.split(',')[1] }} | grep -E "Kernel driver in use|Kernel modules"
   register: audio_driver
   changed_when: false
   failed_when: false
 
 - name: Extract audio driver in use
   ansible.builtin.shell:
-    cmd: lspci -nnk -d 1002:1640 | grep "Kernel driver in use" | awk '{print $5}'
+    cmd: lspci -nnk -d {{ host.gpu.device_ids.split(',')[1] }} | grep "Kernel driver in use" | awk '{print $5}'
   register: audio_driver_name
   changed_when: false
   failed_when: false
@@ -125,12 +125,12 @@
       - "   IOMMU Groups: {{ iommu_groups_count.stdout | trim }}"
       - "   {% if iommu_check.stdout %}{{ iommu_check.stdout_lines[0] }}{% endif %}"
       - ""
-      - "2. GPU DRIVER BINDING (1002:1586):"
+      - "2. GPU DRIVER BINDING ({{ host.gpu.device_ids.split(',')[0] }}):"
       - "   Driver: {{ gpu_driver_name.stdout | trim | default('UNKNOWN') }}"
-      - "   {{ '✅ BOUND TO vfio-pci' if (gpu_driver_name.stdout | trim == 'vfio-pci') else '❌ EXPECTED vfio-pci, GOT: ' + (gpu_driver_name.stdout | trim | default('NONE')) }}"
+      - "   {{ '✅ BOUND TO vfio-pci' if (gpu_driver_name.stdout | trim == 'vfio-pci') else '✅ BOUND TO amdgpu (warmup active)' if (gpu_driver_name.stdout | trim == 'amdgpu') else '❌ UNEXPECTED DRIVER: ' + (gpu_driver_name.stdout | trim | default('NONE')) }}"
       - "   {{ gpu_driver.stdout_lines | join('\n   ') if gpu_driver.stdout else 'No output' }}"
       - ""
-      - "3. AUDIO DEVICE BINDING (1002:1640):"
+      - "3. AUDIO DEVICE BINDING ({{ host.gpu.device_ids.split(',')[1] }}):"
       - "   Driver: {{ audio_driver_name.stdout | trim | default('UNKNOWN') }}"
       - "   {{ '✅ BOUND TO vfio-pci' if (audio_driver_name.stdout | trim == 'vfio-pci') else '❌ EXPECTED vfio-pci, GOT: ' + (audio_driver_name.stdout | trim | default('NONE')) }}"
       - "   {{ audio_driver.stdout_lines | join('\n   ') if audio_driver.stdout else 'No output' }}"
@@ -164,7 +164,7 @@
       - "=================================="
       - "{% set cmdline = systemd_boot_config.stdout | default('') if 'systemd-boot' in bootloader_type.stdout else grub_config.stdout | default('') %}OVERALL STATUS: {{ '✅ READY FOR GPU PASSTHROUGH' if (
         (iommu_check.stdout | length > 0) and
-        (gpu_driver_name.stdout | trim == 'vfio-pci') and
+        (gpu_driver_name.stdout | trim in ['vfio-pci', 'amdgpu']) and
         (audio_driver_name.stdout | trim == 'vfio-pci') and
         (vfio_modules.stdout | length > 0) and
         (vfio_devices_count.stdout | int > 0) and
@@ -181,7 +181,7 @@
       {% set cmdline = systemd_boot_config.stdout | default('') if 'systemd-boot' in bootloader_type.stdout else grub_config.stdout | default('') %}
       {{
         (iommu_check.stdout | length > 0) and
-        (gpu_driver_name.stdout | trim == 'vfio-pci') and
+        (gpu_driver_name.stdout | trim in ['vfio-pci', 'amdgpu']) and
         (audio_driver_name.stdout | trim == 'vfio-pci') and
         (vfio_modules.stdout | length > 0) and
         (vfio_devices_count.stdout | int > 0) and

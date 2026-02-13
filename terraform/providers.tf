@@ -16,6 +16,12 @@ variable "proxmox_api_token" {
   sensitive = true
 }
 
+variable "vm_config" {
+  type        = string
+  default     = "fedora-cloud"
+  description = "Name of the VM config file under config/vms/ (without .yml)"
+}
+
 provider "proxmox" {
   endpoint  = var.proxmox_api_url
   api_token = var.proxmox_api_token

@@ -7,7 +7,7 @@ config/secrets.yml
 # Per-VM config (user-specific VM IDs, settings)
 config/vms/*.yml
 
-# Inventory (real IPs)
+# Static inventory files (replaced by inventory.py, but keep ignoring in case created manually)
 ansible/inventory/hosts.yml
 ansible/inventory/guests.yml
 
@@ -17,6 +17,8 @@ ansible/inventory/guests.yml
 .terraform/
 .terraform.lock.hcl
 terraform.tfstate*
+
+__pycache__/
 
 #Intermediate AI stuff
 CLAUDE.md

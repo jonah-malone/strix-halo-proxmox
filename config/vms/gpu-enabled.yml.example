@@ -5,11 +5,14 @@ vm:
   memory_mb: 114688
   disk_gb: 256
   cloud_image_url: "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-43-1.6.x86_64.qcow2"
+  gpu_passthrough: true
+  network:
+    address: "192.168.1.100/24"
+    gateway: "192.168.1.1"
   cloud_init:
     username: fedora
     hostname: fedora-cloud
 
-# Guest VM Config
 guest:
   os: "Fedora 42/43"
   kernel:
@@ -19,13 +22,6 @@ guest:
     target_version: "20260110"
     blocked_versions:
       - "20251125"  # breaks ROCm on Strix Halo (instability/crashes)
-  containers:
-    - name: vulkan-radv
-      image: "docker.io/kyuz0/amd-strix-halo-toolboxes:vulkan-radv"
-      description: "Vulkan RADV container for GPU compute"
-    # - name: rocm
-    #   image: "docker.io/kyuz0/amd-strix-halo-toolboxes:rocm"
-    #   description: "ROCm container for HIP/OpenCL workloads"
   packages:
     - qemu-guest-agent
     - podman
@@ -33,3 +29,18 @@ guest:
     - python3-pip
     - pciutils
     - linux-firmware
+    - systemd-container
+  user_setup:
+    - name: Install HF CLI
+      cmd: "curl -LsSf https://hf.co/cli/install.sh | bash"
+      unless: "test -x ~/.local/bin/hf"
+    - name: Create llama toolbox
+      cmd: "toolbox create --assumeyes llama-vulkan-radv --image docker.io/kyuz0/amd-strix-halo-toolboxes:vulkan-radv -- --device /dev/dri --group-add video --security-opt seccomp=unconfined"
+      unless: "podman container exists llama-vulkan-radv"
+    - name: Download model
+      cmd: "hf download ggml-org/gpt-oss-20b-GGUF --local-dir ~/models/OpenAI/gpt-oss-20b"
+      unless: "test -d ~/models/OpenAI/gpt-oss-20b"
+  services:
+    - name: llama-gpt-oss-20b
+      toolbox: llama-vulkan-radv
+      cmd: "llama-server --no-mmap -ngl 999 -fa 1 -m ~/models/OpenAI/gpt-oss-20b/gpt-oss-20b-mxfp4.gguf -c 8096 --host 0.0.0.0 --port 8081"

@@ -1,27 +1,23 @@
 #!/usr/bin/env python3
-"""Parse host.yml and Ansible inventory, emit shell variables for host-diff.sh."""
+"""Parse host.yml and secrets.yml, emit shell variables for host-diff.sh."""
 import sys
 import yaml
 
 def main():
     if len(sys.argv) != 3:
-        print(f"Usage: {sys.argv[0]} <host.yml> <inventory>", file=sys.stderr)
+        print(f"Usage: {sys.argv[0]} <host.yml> <secrets.yml>", file=sys.stderr)
         sys.exit(1)
 
-    config_path, inventory_path = sys.argv[1], sys.argv[2]
+    config_path, secrets_path = sys.argv[1], sys.argv[2]
 
     with open(config_path) as f:
         cfg = yaml.safe_load(f)
 
-    with open(inventory_path) as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith('['):
-                continue
-            tokens = dict(t.split('=', 1) for t in line.split() if '=' in t)
-            print('REMOTE_HOST=' + tokens.get('ansible_host', ''))
-            print('REMOTE_USER=' + tokens.get('ansible_user', 'root'))
-            break
+    with open(secrets_path) as f:
+        secrets = yaml.safe_load(f)
+
+    print('REMOTE_HOST=' + secrets['host_ip'])
+    print('REMOTE_USER=root')
 
     host = cfg['host']
     gpu = host['gpu']

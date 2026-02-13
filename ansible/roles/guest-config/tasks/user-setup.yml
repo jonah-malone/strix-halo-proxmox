@@ -1,0 +1,23 @@
+---
+- name: Check user setup status
+  ansible.builtin.shell:
+    cmd: "{{ item.unless }}"
+  become_user: "{{ vm.cloud_init.username }}"
+  register: setup_checks
+  changed_when: false
+  failed_when: false
+  loop: "{{ guest.user_setup | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Run user setup commands
+  ansible.builtin.shell:
+    cmd: "{{ item.cmd }}"
+  become_user: "{{ vm.cloud_init.username }}"
+  environment:
+    PATH: "/home/{{ vm.cloud_init.username }}/.local/bin:/usr/local/bin:/usr/bin:/bin"
+  when: setup_checks.results[idx].rc != 0
+  loop: "{{ guest.user_setup | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+    index_var: idx

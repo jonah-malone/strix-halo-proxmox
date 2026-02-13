@@ -14,7 +14,12 @@
   tags:
     - kernel
 
-- name: Import container tasks
-  ansible.builtin.import_tasks: containers.yml
+- name: Import user setup tasks
+  ansible.builtin.import_tasks: user-setup.yml
   tags:
-    - containers
+    - user-setup
+
+- name: Import toolbox tasks
+  ansible.builtin.import_tasks: toolboxes.yml
+  tags:
+    - toolboxes

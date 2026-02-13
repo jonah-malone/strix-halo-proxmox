@@ -1,7 +1,7 @@
 ---
 - name: Update boot configuration
-  ansible.builtin.command:
-    cmd: proxmox-boot-tool refresh
+  ansible.builtin.shell:
+    cmd: dpkg -l grub-efi-amd64 grub-pc 2>/dev/null | grep -q '^ii' && update-grub || proxmox-boot-tool refresh
   notify: Update initramfs
 
 - name: Update initramfs

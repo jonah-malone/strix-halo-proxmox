@@ -1,74 +1,49 @@
-# IAC for Proxmox on Strix Halo
+This repo bootstraps a fresh Proxmox installation on Strix Halo with **working iGPU passthrough**. It handles host configuration, guest initialization, and the fiddly little stuff that will implode your host if done incorrectly. It only took me four full re-installs of Proxmox to get right!
 
-### Overview
+I made this because I wanted to run kyuz0's excellent [Strix Halo Toolboxes](https://github.com/kyuz0) in a virtualized environment. This repo began with a fork of Paolo Mainardi's [Framework Desktop Ansible playbook](https://github.com/paolomainardi/framework-desktop-proxmox-iac/tree/main). I'm sharing it because, to my knowledge, nobody has shared a "one-click" (or several click) process to get to a known-good configuration of Proxmox + Strix Halo + iGPU VM passthrough. Having to spend many hours and reboots fiddling with different host and guest configurations gets old fast. The various guides and how-to's on the Level1 Forums and Framework Community Forums were incredibly helpful, but IAC brings a level of consistency and reproducibility that's hard to match.
 
-This repo bootstraps a fresh Proxmox installation on Strix Halo with **working iGPU passthrough**. It handles host configuration, guest initalization, and the fiddly little stuff that will implode your host if done incorrectly. 
-It only took me two full re-installs of Proxmox to get right! 
+The structure of this is pretty simple. `/config` holds configuration details shared between Terraform and Ansible. Populate `secrets.yml` with your host IP and SSH public key. Then add your desired VM configuration(s) in `config/vms/`. `host.yml` is likely good as-is but your hardware of choice may vary.
 
-This guide draws heavily from kyuz0's [Strix Halo Toolboxes](https://github.com/kyuz0) repositories and began with a fork of Paolo Mainardi's [Framework Desktop Ansible playbook](https://github.com/paolomainardi/framework-desktop-proxmox-iac/tree/main). 
-I consider the Strix Halo Toolboxes a hard dependency - without them this repo can get you to a functioning VM with iGPU passthrough, but no further. Alternatively, you can modify configure-host-deps.sh #todo
-
-### Prerequisites
-- Proxmox VE installed on host
-- BIOS 3.3 or newer *on Framework Desktop/Mainboard (other manufacturers may vary)*
-- Secure Boot Disabled
-
-##### Upgrade Host Firmware (if necessary)
-
-This is specific to the Framework Desktop/Mainboard and may vary for other OEMs. I used `fwupdmgr` of which `udisks2` is a dependency. On the host, run:
-
-```bash
-apt install udisks2
-apt install fwupd
-fwupdmgr refresh --force
-fwupdmgr get-updates
-fwupdmgr update
+The below graphic shows the config files you need to create or modify before running the playbook and what they cascade down to.
+```text
+┌─────────────────────────────────────────────────────────────────┐
+│                            config/                              │
+│       secrets.yml          host.yml            /vms             │
+└───────────────┬───────────────────────┬────────────────────────┬┘
+                │                       │                        |
+      ┌─────────▼─────────┐   ┌─────────▼─────────┐   ┌──────────▼─────────┐
+      │  Ansible Host     │   │   Terraform VM    │   │   Ansible VM       │
+      │     *as-is*       │   │ terraform.tfvars  │   │     *as-is*        │
+      └─────────┬─────────┘   └─────────┬─────────┘   └──────────┬─────────┘
+                │                       │                        │
+                ▼                       ▼                        ▼
+      ┌───────────────────┐   ┌───────────────────┐    ┌───────────────────┐
+      │ PVE w/ GPU Ready  │   │ VM + Kernel Ready │    │VM + Services Ready│
+      └───────────────────┘   └───────────────────┘    └───────────────────┘
 ```
 
-If this doesn't work, you may have hit the same issue I did where `fwupdmgr` reported no available updates despite newer BIOS versions being availabile in their repository. It seems to be because of a bug, where `fwupd` checks `bios-vendor` instead of `system-manufacturer`. If you experience this, pull the updated BIOS directly with `wget` and run `fwupdmgr` directly:
-```bash
-  wget repourl.whatever
-  mv "long-ass-name.cab" "short-name.cab"
-  fwupdmgr install short-name.cab
-  ```
+If you run with the default `/vms` configuration, you’ll have a working `llama-server` endpoint ready on your LAN in a few simple steps:
 
-##### Configure Terraform API User
+```bash 
+# configure GPU pass-through and match known-good host config 
+ansible-playbook ansible/host-setup.yml -i ansible/inventory/inventory.py
 
-Create a terraform user/token as shown below and add it to `/terraform/terraform.tfvars` in this repository. This is **not** "production-ready" RBAC; it is appropriate only in a homelab context.
+#reboot the host
+ssh root@<PVE-IP> reboot
 
-```bash
-  pveum user add terraform@pve                                                                                                                                                                           
-  pveum user token add terraform@pve terraform-token --privsep=0                                                                                                                                         
-  pveum aclmod / -user terraform@pve -role Administrator  
+# deploy GPU-enabled VM
+cd terraform
+terraform init && terraform apply 
+
+# update VM kernel, install packages, run toolboxes as user-services
+ansible-playbook ansible/guest-setup.yml -i ansible/inventory/inventory.py
 ```
 
-The token will only be displayed once, be sure to copy it for use in `terraform.tvars` in the following step. 
-
-### Host Configuration
-
-Begin by updating `/config/infrastructure.yml` to match your host. At a bare minimum, you'll need to change `host:ip` and `host:node` to align with the name/IP you specified during the initial proxmox install. **If you are blacklisting a specific PVE version**, be sure not to end it with a wildcard. This will match the base PVE metapackage - removing that would cascade to proxmox-ve itself.
-
-Next, create a `hosts.yml` file in `ansible/inventory` and a `terraform.tfvars` file in `/terraform` - example files are provided in both locations. 
-
-### Guest Configuration
+I intend to update this readme in the near future with an extremely verbose walkthrough for those new to Proxmox and IAC generally.
 
 ### Limitations and Current State
 
-- I haven't validated GRUB boot - my system uses systemd 
-
-### FAQ
-
-##### "How can I see the diff between an existing VM and the one this playbook would create?"
-
-CD into `/terraform` and import your existing VM to terraform state `terraform import proxmox_virtual_environment_vm.fedora pve00/100`. You can then run `terraform plan` to see how the VM template in the repo compares. Note that if you modify the *existing VM* manually, you'll need to clear terraform state and re-import:
-
-```bash
-terraform state rm proxmox_virtual_environment_vm.fedora
-terraform import proxmox_virtual_environment_vm.fedora pve00/100
-```
-
-
-
-
-
-
+- Support for multiple VMs, including CPU-only ones, is coming in a future commit. Next couple days probably.
+- I haven't built in any configuration for more advanced networking.
+- I haven't validated ZFS boot yet, only lvm.
+- I've only validated GRUB boot end to end, systemd I haven't tested fully. 
