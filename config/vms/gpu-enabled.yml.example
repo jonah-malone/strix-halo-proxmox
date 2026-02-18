@@ -7,8 +7,8 @@ vm:
   cloud_image_url: "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-43-1.6.x86_64.qcow2"
   gpu_passthrough: true
   network:
-    address: "192.168.1.100/24"
-    gateway: "192.168.1.1"
+    address: "192.168.1.x/24"
+    gateway: "192.168.1.x"
   cloud_init:
     username: fedora
     hostname: fedora-cloud
