@@ -18,7 +18,7 @@ The below graphic shows the config files you need to create or modify before run
                 │                       │                        │
                 ▼                       ▼                        ▼
       ┌───────────────────┐   ┌───────────────────┐    ┌───────────────────┐
-      │ PVE w/ GPU Ready  │   │ VM + Kernel Ready │    │VM + Services Ready│
+      │ PVE w/ GPU Ready  │   │    VM Deployed    │    │VM + Services Ready│
       └───────────────────┘   └───────────────────┘    └───────────────────┘
 ```
 
