@@ -4,8 +4,9 @@
   tags:
     - packages
 
-- name: Import kernel tasks
-  ansible.builtin.import_tasks: kernel.yml
+- name: Include kernel tasks
+  ansible.builtin.include_tasks: kernel.yml
+  when: guest.kernel is defined
   tags:
     - kernel
 
@@ -19,7 +20,43 @@
   tags:
     - user-setup
 
-- name: Import toolbox tasks
-  ansible.builtin.import_tasks: toolboxes.yml
+- name: Include toolbox tasks
+  ansible.builtin.include_tasks:
+    file: toolboxes.yml
+    apply:
+      tags:
+        - services
+  when: guest.services is defined
   tags:
-    - toolboxes
+    - services
+
+- name: Include SMB mount tasks
+  ansible.builtin.include_tasks:
+    file: smb-mounts.yml
+    apply:
+      tags:
+        - smb-mounts
+  when: guest.smb_mounts is defined
+  tags:
+    - smb-mounts
+
+- name: Include compose tasks
+  ansible.builtin.include_tasks:
+    file: compose.yml
+    apply:
+      tags:
+        - compose
+  when: guest.compose_stacks is defined
+  tags:
+    - compose
+
+# --- Add service-specific tasks below ---
+# See docs/deployment-guide.md and tasks/my-service.yml.example
+#
+# - name: Include my-service tasks
+#   ansible.builtin.include_tasks:
+#     file: my-service.yml
+#     apply:
+#       tags: [my-service]
+#   when: guest.my_service is defined
+#   tags: [my-service]

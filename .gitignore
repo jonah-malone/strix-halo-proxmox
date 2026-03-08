@@ -1,17 +1,5 @@
 .idea
-terraform.tfvars
 
-# Secrets (IPs, SSH keys)
-config/secrets.yml
-
-# Per-VM config (user-specific VM IDs, settings)
-config/vms/*.yml
-
-# Static inventory files (replaced by inventory.py, but keep ignoring in case created manually)
-ansible/inventory/hosts.yml
-ansible/inventory/guests.yml
-
-# Terraform
 *.tfstate
 *.tfstate.backup
 .terraform/
@@ -20,5 +8,5 @@ terraform.tfstate*
 
 __pycache__/
 
-#Intermediate AI stuff
-CLAUDE.md
+config/secrets.yml
+terraform/terraform.tfvars

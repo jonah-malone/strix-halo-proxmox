@@ -7,6 +7,12 @@ terraform {
   }
 }
 
+variable "vm_config" {
+  type        = string
+  description = "Name of the VM config file in config/vms/ (without .yml extension)"
+  default     = "fedora-cloud"
+}
+
 variable "proxmox_api_url" {
   type = string
 }
@@ -14,12 +20,6 @@ variable "proxmox_api_url" {
 variable "proxmox_api_token" {
   type      = string
   sensitive = true
-}
-
-variable "vm_config" {
-  type        = string
-  default     = "fedora-cloud"
-  description = "Name of the VM config file under config/vms/ (without .yml)"
 }
 
 provider "proxmox" {

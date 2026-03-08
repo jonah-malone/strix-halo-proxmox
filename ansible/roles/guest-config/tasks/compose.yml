@@ -1,0 +1,100 @@
+---
+- name: Filter compose stacks (target_stack override)
+  ansible.builtin.set_fact:
+    _compose_stacks: >-
+      {{ guest.compose_stacks | selectattr('name', 'equalto', target_stack) | list
+         if target_stack is defined
+         else guest.compose_stacks }}
+
+- name: Validate target_stack exists
+  ansible.builtin.fail:
+    msg: "target_stack='{{ target_stack }}' not found in compose_stacks: {{ guest.compose_stacks | map(attribute='name') | list }}"
+  when: target_stack is defined and _compose_stacks | length == 0
+
+- name: Create compose stack directories
+  ansible.builtin.file:
+    path: "/home/{{ vm.cloud_init.username }}/compose/{{ item.name }}"
+    state: directory
+    owner: "{{ vm.cloud_init.username }}"
+    group: "{{ vm.cloud_init.username }}"
+    mode: "0755"
+  loop: "{{ _compose_stacks }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Copy base compose files
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../compose/{{ item.file }}.yml"
+    dest: "/home/{{ vm.cloud_init.username }}/compose/{{ item.name }}/docker-compose.yml"
+    owner: "{{ vm.cloud_init.username }}"
+    group: "{{ vm.cloud_init.username }}"
+    mode: "0644"
+  loop: "{{ _compose_stacks }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: compose_base_files
+
+- name: Write compose override files
+  ansible.builtin.copy:
+    content: "{{ item.overrides | to_nice_yaml }}"
+    dest: "/home/{{ vm.cloud_init.username }}/compose/{{ item.name }}/docker-compose.override.yml"
+    owner: "{{ vm.cloud_init.username }}"
+    group: "{{ vm.cloud_init.username }}"
+    mode: "0644"
+  loop: "{{ _compose_stacks | selectattr('overrides', 'defined') }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: compose_override_files
+
+- name: Remove stale override files (no overrides defined)
+  ansible.builtin.file:
+    path: "/home/{{ vm.cloud_init.username }}/compose/{{ item.name }}/docker-compose.override.yml"
+    state: absent
+  loop: "{{ _compose_stacks | rejectattr('overrides', 'defined') }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Enable lingering for user (compose services start at boot)
+  ansible.builtin.command:
+    cmd: "loginctl enable-linger {{ vm.cloud_init.username }}"
+  changed_when: false
+
+- name: Create user systemd directory
+  ansible.builtin.file:
+    path: "/home/{{ vm.cloud_init.username }}/.config/systemd/user"
+    state: directory
+    owner: "{{ vm.cloud_init.username }}"
+    group: "{{ vm.cloud_init.username }}"
+    mode: "0755"
+
+- name: Create systemd user service for compose stacks
+  ansible.builtin.template:
+    src: compose-service.j2
+    dest: "/home/{{ vm.cloud_init.username }}/.config/systemd/user/compose-{{ item.name }}.service"
+    owner: "{{ vm.cloud_init.username }}"
+    group: "{{ vm.cloud_init.username }}"
+    mode: "0644"
+  loop: "{{ _compose_stacks }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: compose_service_files
+
+- name: Enable and start compose services
+  ansible.builtin.shell:
+    cmd: >-
+      machinectl shell {{ vm.cloud_init.username }}@ /bin/bash -c
+      'systemctl --user daemon-reload &&
+       systemctl --user enable --now compose-{{ item.name }}'
+  loop: "{{ _compose_stacks }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Restart compose services when files changed
+  ansible.builtin.shell:
+    cmd: >-
+      machinectl shell {{ vm.cloud_init.username }}@ /bin/bash -c
+      'systemctl --user restart compose-{{ item.item.name }}'
+  loop: "{{ compose_base_files.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: item.changed

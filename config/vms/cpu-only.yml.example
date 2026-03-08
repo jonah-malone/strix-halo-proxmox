@@ -17,4 +17,31 @@ guest:
   packages:
     - qemu-guest-agent
     - podman
+    - podman-compose
     - python3-pip
+    - systemd-container
+    - cifs-utils
+
+  # SMB mounts — uncomment and fill in to mount CIFS shares
+  # smb_mounts:
+  #   - name: media
+  #     server: "192.168.1.x"
+  #     share: media
+  #     mount_point: /mnt/media
+  #     username: "your_smb_user"
+  #     password: "your_smb_password"
+
+  compose_stacks:
+    - name: my-stack             # systemd unit name + directory under ~/compose/
+      file: my-stack             # references compose/my-stack.yml
+    - name: my-stack-canary      # blue-green: same base file with overrides
+      file: my-stack
+      overrides:                 # written as docker-compose.override.yml (native compose merge)
+        services:
+          app:
+            image: docker.io/myorg/myapp:canary
+
+  # Service-specific config — uncomment and customise
+  # my_service:
+  #   some_var: "your_api_key"
+  #   port: 8080
