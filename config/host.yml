@@ -2,6 +2,9 @@ host:
   node: pve00
   proxmox_version: "9.1.5" # just for documentation, only the kernel matters as best I can tell
   storage: lvm-thin
+  datastores:
+    content: local           # images, snippets, ISOs
+    disks: local-lvm         # VM disks, EFI disks, cloud-init drives
   local_datastore_content:
     - backup
     - import

@@ -1,0 +1,10 @@
+# Example .env template for a service.
+# Copy to my-service-env.j2 and reference variables from guest.my_service.
+#
+# Variables come from config/vms/<vm>.yml under guest.my_service:
+#   my_service:
+#     some_var: "value"
+#     port: 8080
+
+SOME_VAR={{ guest.my_service.some_var }}
+PORT={{ guest.my_service.port | default(8080) }}

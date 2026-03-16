@@ -1,0 +1,55 @@
+---
+- name: Create samba credentials directory
+  ansible.builtin.file:
+    path: /etc/samba/credentials
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  become: true
+
+- name: Create SMB credentials files
+  ansible.builtin.template:
+    src: smb-credentials.j2
+    dest: "/etc/samba/credentials/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ guest.smb_mounts }}"
+  become: true
+  no_log: true
+
+- name: Create SMB mount point directories
+  ansible.builtin.file:
+    path: "{{ item.mount_point }}"
+    state: directory
+    owner: "{{ item.uid | default('1000') }}"
+    group: "{{ item.gid | default('1000') }}"
+    mode: "0755"
+  loop: "{{ guest.smb_mounts }}"
+  become: true
+
+- name: Create systemd mount units
+  ansible.builtin.template:
+    src: smb-mount.j2
+    dest: "/etc/systemd/system/{{ item.mount_point | regex_replace('^/', '') | replace('/', '-') }}.mount"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ guest.smb_mounts }}"
+  become: true
+  register: smb_mount_units
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+  become: true
+  when: smb_mount_units.changed
+
+- name: Enable and start SMB mounts
+  ansible.builtin.systemd:
+    name: "{{ item.mount_point | regex_replace('^/', '') | replace('/', '-') }}.mount"
+    enabled: true
+    state: started
+  loop: "{{ guest.smb_mounts }}"
+  become: true

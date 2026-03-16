@@ -1,22 +1,22 @@
 locals {
   secrets = yamldecode(file("../config/secrets.yml"))
-  config  = merge(
+  config = merge(
     yamldecode(file("../config/host.yml")),
     yamldecode(file("../config/vms/${var.vm_config}.yml"))
   )
 }
 
-resource "proxmox_virtual_environment_download_file" "fedora_cloud" {
+resource "proxmox_virtual_environment_download_file" "cloud_image" {
   content_type = "import"
-  datastore_id = "local"
+  datastore_id = local.config.host.datastores.content
   node_name    = local.config.host.node
   url          = local.config.vm.cloud_image_url
-  file_name    = "${local.config.vm.name}.qcow2"
+  file_name    = "${var.vm_config}.qcow2"
 }
 
 resource "proxmox_virtual_environment_file" "cloud_config" {
   content_type = "snippets"
-  datastore_id = "local"
+  datastore_id = local.config.host.datastores.content
   node_name    = local.config.host.node
 
   source_raw {
@@ -39,12 +39,12 @@ resource "proxmox_virtual_environment_file" "cloud_config" {
   }
 }
 
-resource "proxmox_virtual_environment_vm" "fedora" {
+resource "proxmox_virtual_environment_vm" "vm" {
   node_name = local.config.host.node
   vm_id     = local.config.vm.id
   name      = local.config.vm.name
 
-  on_boot = try(local.config.vm.gpu_passthrough, false) ? false : true # GPU VMs need warmup before start
+  on_boot = try(local.config.vm.gpu_passthrough, false) ? false : true
 
   agent {
     enabled = true
@@ -71,22 +71,22 @@ resource "proxmox_virtual_environment_vm" "fedora" {
   scsi_hardware = "virtio-scsi-single"
 
   efi_disk {
-    datastore_id      = "local-lvm"
+    datastore_id      = local.config.host.datastores.disks
     type              = "4m"
     pre_enrolled_keys = true
   }
 
   disk {
-    datastore_id = "local-lvm"
+    datastore_id = local.config.host.datastores.disks
     interface    = "scsi0"
     size         = local.config.vm.disk_gb
     discard      = "on"
     iothread     = true
-    import_from  = proxmox_virtual_environment_download_file.fedora_cloud.id
+    import_from  = proxmox_virtual_environment_download_file.cloud_image.id
   }
 
   initialization {
-    datastore_id      = "local-lvm"
+    datastore_id      = local.config.host.datastores.disks
     user_data_file_id = proxmox_virtual_environment_file.cloud_config.id
     ip_config {
       ipv4 {
