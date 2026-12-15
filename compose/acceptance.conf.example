@@ -1,0 +1,8 @@
+# For the update, copy beside compose.yml and bind-mount as the default nginx config.
+server {
+    listen 80;
+    default_type text/plain;
+    location / {
+        return 200 'hello from the updated Compose stack';
+    }
+}

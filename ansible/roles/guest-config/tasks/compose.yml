@@ -1,100 +1,70 @@
 ---
-- name: Filter compose stacks (target_stack override)
-  ansible.builtin.set_fact:
-    _compose_stacks: >-
-      {{ guest.compose_stacks | selectattr('name', 'equalto', target_stack) | list
-         if target_stack is defined
-         else guest.compose_stacks }}
+- name: Validate the Compose directory and stack list
+  ansible.builtin.assert:
+    that:
+      - guest.compose_dir is defined and guest.compose_dir is string and guest.compose_dir.startswith('/')
+      - guest.compose_stacks is sequence and guest.compose_stacks is not string and guest.compose_stacks is not mapping
+    fail_msg: Set guest.compose_dir to an absolute controller path and guest.compose_stacks to a list.
 
-- name: Validate target_stack exists
-  ansible.builtin.fail:
-    msg: "target_stack='{{ target_stack }}' not found in compose_stacks: {{ guest.compose_stacks | map(attribute='name') | list }}"
-  when: target_stack is defined and _compose_stacks | length == 0
+- name: Validate Compose stack names
+  ansible.builtin.assert:
+    that:
+      - item is mapping and (item.keys() | list) == ['name']
+      - item.name is string and item.name is match('^[a-z0-9][a-z0-9_-]*\Z')
+    fail_msg: Each Compose stack must have only a name, using lowercase letters, digits, hyphens or underscores and starting with a letter or digit.
+  loop: "{{ guest.compose_stacks }}"
 
-- name: Create compose stack directories
-  ansible.builtin.file:
-    path: "/home/{{ vm.cloud_init.username }}/compose/{{ item.name }}"
-    state: directory
-    owner: "{{ vm.cloud_init.username }}"
-    group: "{{ vm.cloud_init.username }}"
-    mode: "0755"
-  loop: "{{ _compose_stacks }}"
-  loop_control:
-    label: "{{ item.name }}"
+- name: Validate Compose stack names are unique
+  ansible.builtin.assert:
+    that:
+      - (guest.compose_stacks | map(attribute='name') | unique | length) == (guest.compose_stacks | length)
 
-- name: Copy base compose files
-  ansible.builtin.copy:
-    src: "{{ playbook_dir }}/../compose/{{ item.file }}.yml"
-    dest: "/home/{{ vm.cloud_init.username }}/compose/{{ item.name }}/docker-compose.yml"
-    owner: "{{ vm.cloud_init.username }}"
-    group: "{{ vm.cloud_init.username }}"
-    mode: "0644"
-  loop: "{{ _compose_stacks }}"
-  loop_control:
-    label: "{{ item.name }}"
-  register: compose_base_files
+- name: Prepare the rootless user and deploy Compose stacks
+  vars:
+    compose_uid: "{{ ansible_facts.getent_passwd[vm.cloud_init.username][1] }}"
+    compose_home: "{{ ansible_facts.getent_passwd[vm.cloud_init.username][4] }}"
+  block:
+    - name: Look up the cloud user
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ vm.cloud_init.username }}"
 
-- name: Write compose override files
-  ansible.builtin.copy:
-    content: "{{ item.overrides | to_nice_yaml }}"
-    dest: "/home/{{ vm.cloud_init.username }}/compose/{{ item.name }}/docker-compose.override.yml"
-    owner: "{{ vm.cloud_init.username }}"
-    group: "{{ vm.cloud_init.username }}"
-    mode: "0644"
-  loop: "{{ _compose_stacks | selectattr('overrides', 'defined') }}"
-  loop_control:
-    label: "{{ item.name }}"
-  register: compose_override_files
+    - name: Require an unprivileged account for rootless Podman
+      ansible.builtin.assert:
+        that: compose_uid | int > 0
 
-- name: Remove stale override files (no overrides defined)
-  ansible.builtin.file:
-    path: "/home/{{ vm.cloud_init.username }}/compose/{{ item.name }}/docker-compose.override.yml"
-    state: absent
-  loop: "{{ _compose_stacks | rejectattr('overrides', 'defined') }}"
-  loop_control:
-    label: "{{ item.name }}"
+    - name: Keep the user manager running after logout
+      ansible.builtin.command:
+        argv: [loginctl, enable-linger, "{{ vm.cloud_init.username }}"]
+        creates: "/var/lib/systemd/linger/{{ vm.cloud_init.username }}"
 
-- name: Enable lingering for user (compose services start at boot)
-  ansible.builtin.command:
-    cmd: "loginctl enable-linger {{ vm.cloud_init.username }}"
-  changed_when: false
+    - name: Start the user manager
+      ansible.builtin.systemd_service:
+        name: "user@{{ compose_uid }}.service"
+        state: started
+      when: not ansible_check_mode
 
-- name: Create user systemd directory
-  ansible.builtin.file:
-    path: "/home/{{ vm.cloud_init.username }}/.config/systemd/user"
-    state: directory
-    owner: "{{ vm.cloud_init.username }}"
-    group: "{{ vm.cloud_init.username }}"
-    mode: "0755"
+    - name: Create the user unit directory
+      ansible.builtin.file:
+        path: "{{ compose_home }}/.config/systemd/user"
+        state: directory
+        mode: "0755"
+      become_user: "{{ vm.cloud_init.username }}"
 
-- name: Create systemd user service for compose stacks
-  ansible.builtin.template:
-    src: compose-service.j2
-    dest: "/home/{{ vm.cloud_init.username }}/.config/systemd/user/compose-{{ item.name }}.service"
-    owner: "{{ vm.cloud_init.username }}"
-    group: "{{ vm.cloud_init.username }}"
-    mode: "0644"
-  loop: "{{ _compose_stacks }}"
-  loop_control:
-    label: "{{ item.name }}"
-  register: compose_service_files
-
-- name: Enable and start compose services
-  ansible.builtin.shell:
-    cmd: >-
-      machinectl shell {{ vm.cloud_init.username }}@ /bin/bash -c
-      'systemctl --user daemon-reload &&
-       systemctl --user enable --now compose-{{ item.name }}'
-  loop: "{{ _compose_stacks }}"
-  loop_control:
-    label: "{{ item.name }}"
-
-- name: Restart compose services when files changed
-  ansible.builtin.shell:
-    cmd: >-
-      machinectl shell {{ vm.cloud_init.username }}@ /bin/bash -c
-      'systemctl --user restart compose-{{ item.item.name }}'
-  loop: "{{ compose_base_files.results | default([]) }}"
-  loop_control:
-    label: "{{ item.item.name }}"
-  when: item.changed
+    - name: Deploy each Compose stack
+      ansible.builtin.include_tasks:
+        file: compose-stack.yml
+        apply:
+          become: true
+          become_user: "{{ vm.cloud_init.username }}"
+          tags: [compose]
+      vars:
+        _compose_source: "{{ guest.compose_dir | regex_replace('/+$', '') }}/{{ compose_stack.name }}"
+        _compose_root: "{{ compose_home }}/.config/compose"
+        _compose_destination: "{{ _compose_root }}/{{ compose_stack.name }}"
+        _compose_receipt: "{{ _compose_root }}/.{{ compose_stack.name }}.json"
+        _compose_unit: "compose-{{ compose_stack.name }}.service"
+      loop: "{{ guest.compose_stacks }}"
+      loop_control:
+        loop_var: compose_stack
+        label: "{{ compose_stack.name }}"

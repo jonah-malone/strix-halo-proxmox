@@ -1,0 +1,29 @@
+target = {
+  node_id       = "strix-example"
+  endpoint      = "https://strix.example.invalid:8006/"
+  bridge        = "vmbr0"
+  image_store   = "local"
+  disk_store    = "local-lvm"
+  architecture  = "x86_64"
+  machine       = "q35"
+  gpu_mapping   = null
+  audio_mapping = null
+}
+
+# Use an immutable HTTPS URL and the verified SHA-256 of the uncompressed QCOW2.
+guest = {
+  name            = "cpu-example"
+  id              = 301
+  cores           = 4
+  memory_mb       = 4096
+  disk_gb         = 32
+  architecture    = "x86_64"
+  image_url       = "https://images.example.invalid/os-x86_64.qcow2"
+  image_checksum  = "0000000000000000000000000000000000000000000000000000000000000000"
+  address         = "192.0.2.20/24"
+  gateway         = "192.0.2.1"
+  vlan            = null # Untagged; verify the isolated network before connecting.
+  username        = "clouduser"
+  ssh_public_keys = []
+  gpu_passthrough = false
+}

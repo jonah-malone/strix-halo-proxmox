@@ -1,14 +1,29 @@
 ---
-- name: Update boot configuration
-  ansible.builtin.shell:
-    cmd: dpkg -l grub-efi-amd64 grub-pc 2>/dev/null | grep -q '^ii' && update-grub || proxmox-boot-tool refresh
-  notify: Update initramfs
-
 - name: Update initramfs
   ansible.builtin.command:
-    cmd: update-initramfs -u -k all
+    argv: [update-initramfs, -u, -k, "{{ host.kernel.pin_version }}"]
+  notify: Update boot configuration
+
+- name: Update boot configuration
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      proxmox-boot-tool refresh
+      if [ -f /etc/default/grub ] && command -v update-grub >/dev/null 2>&1; then
+        update-grub
+      fi
   notify: Reboot required
 
 - name: Reboot required
   ansible.builtin.debug:
-    msg: "System reboot required for changes to take effect. Please reboot the system manually or run with --tags reboot."
+    msg: >-
+      Reboot required before the new kernel/cmdline and vfio bindings apply.
+      Boot the pinned default, then run ansible/scripts/host-verify.sh before starting any GPU guest.
+
+- name: Reload PVE network configuration
+  ansible.builtin.command:
+    cmd: "pvesh set /nodes/{{ host.node }}/network"
+
+- name: Reload interfaces
+  ansible.builtin.command:
+    cmd: ifreload -a

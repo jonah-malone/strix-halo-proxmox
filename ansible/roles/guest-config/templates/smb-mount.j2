@@ -5,7 +5,7 @@ Description=SMB mount: {{ item.name }}
 What=//{{ item.server }}/{{ item.share }}
 Where={{ item.mount_point }}
 Type=cifs
-Options=credentials=/etc/samba/credentials/{{ item.name }},uid={{ item.uid | default('1000') }},gid={{ item.gid | default('1000') }},file_mode=0755,dir_mode=0755
+Options=credentials=/etc/samba/credentials/{{ item.name }},uid={{ item.uid | default('1000') }},gid={{ item.gid | default('1000') }},file_mode={{ item.file_mode | default('0755') }},dir_mode={{ item.dir_mode | default('0755') }}
 
 [Install]
 WantedBy=multi-user.target

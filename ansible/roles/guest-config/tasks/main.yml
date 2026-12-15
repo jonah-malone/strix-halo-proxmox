@@ -1,62 +1,24 @@
 ---
-- name: Import package tasks
-  ansible.builtin.import_tasks: packages.yml
-  tags:
-    - packages
+- name: Install requested packages
+  ansible.builtin.package:
+    name: "{{ guest.packages }}"
+    state: present
+  when: guest.packages | default([]) | length > 0
+  tags: [packages]
 
-- name: Include kernel tasks
-  ansible.builtin.include_tasks: kernel.yml
-  when: guest.kernel is defined
-  tags:
-    - kernel
-
-- name: Flush handlers (reboot if kernel changed)
-  ansible.builtin.meta: flush_handlers
-  tags:
-    - kernel
-
-- name: Import user setup tasks
+- name: Configure the cloud user
   ansible.builtin.import_tasks: user-setup.yml
-  tags:
-    - user-setup
+  tags: [user-setup]
 
-- name: Include toolbox tasks
-  ansible.builtin.include_tasks:
-    file: toolboxes.yml
-    apply:
-      tags:
-        - services
-  when: guest.services is defined
-  tags:
-    - services
-
-- name: Include SMB mount tasks
+- name: Mount SMB shares
   ansible.builtin.include_tasks:
     file: smb-mounts.yml
     apply:
-      tags:
-        - smb-mounts
-  when: guest.smb_mounts is defined
-  tags:
-    - smb-mounts
+      tags: [smb-mounts]
+  when: guest.smb_mounts | default([]) | length > 0
+  tags: [smb-mounts]
 
-- name: Include compose tasks
-  ansible.builtin.include_tasks:
-    file: compose.yml
-    apply:
-      tags:
-        - compose
-  when: guest.compose_stacks is defined
-  tags:
-    - compose
-
-# --- Add service-specific tasks below ---
-# See docs/deployment-guide.md and tasks/my-service.yml.example
-#
-# - name: Include my-service tasks
-#   ansible.builtin.include_tasks:
-#     file: my-service.yml
-#     apply:
-#       tags: [my-service]
-#   when: guest.my_service is defined
-#   tags: [my-service]
+- name: Run rootless Compose stacks
+  ansible.builtin.import_tasks: compose.yml
+  when: guest.compose_stacks | default([]) | length > 0
+  tags: [compose]

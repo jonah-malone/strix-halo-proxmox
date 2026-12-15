@@ -1,8 +1,56 @@
-- name: Configure guest VMs
+---
+- name: Configure a cloud-init guest
   hosts: guest_vms
+  gather_facts: false
   become: true
-  vars_files:
-    - "../config/vms/{{ inventory_hostname }}.yml"
-    - ../config/secrets.yml
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Check the selected host and guest before connecting
+      ansible.builtin.assert:
+        that:
+          - target_node | default('') | length > 0
+          - target_node == lookup('ansible.builtin.env', 'PVE_NODE')
+          - groups['proxmox_hosts'] == [target_node]
+          - inventory_hostname != target_node
+          - ansible_play_hosts_all | length == 1
+          - allow_changes | default(false) is sameas true
+          - guest_config | default('') is match('^/')
+        fail_msg: Select the host with PVE_NODE, enable allow_changes, limit the play to one guest and supply an absolute guest_config path.
+        quiet: true
+      tags: [always]
+
+    - name: Read guest settings from the controller
+      ansible.builtin.include_vars:
+        file: "{{ guest_config }}"
+        name: guest_inputs
+      no_log: true
+      tags: [always]
+
+    - name: Check guest settings
+      ansible.builtin.assert:
+        that:
+          - guest_inputs.keys() | list == ['guest']
+          - guest_inputs.guest is mapping
+          - guest_inputs.guest.keys() | difference(['packages', 'user_setup', 'smb_mounts', 'compose_dir', 'compose_stacks']) | length == 0
+        fail_msg: Use a single guest mapping with the options shown in config/guest.yml.example.
+        quiet: true
+      tags: [always]
+
+    - name: Gather guest facts
+      ansible.builtin.setup:
+      tags: [always]
+
+    - name: Confirm the connected guest matches the inventory
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.hostname == vm.cloud_init.hostname
+          - ansible_facts.architecture == architecture
+        fail_msg: Connected guest hostname or architecture does not match inventory.
+        quiet: true
+      register: guest_identity
+      tags: [always]
+
   roles:
-    - guest-config
+    - role: guest-config
+      guest: "{{ guest_inputs.guest }}"
+      when: guest_identity is defined and guest_identity is succeeded

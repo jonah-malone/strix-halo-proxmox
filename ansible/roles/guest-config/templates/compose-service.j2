@@ -1,22 +1,13 @@
 [Unit]
-Description=Compose stack: {{ item.name }}
-After=network-online.target
-Wants=network-online.target
-{% if guest.smb_mounts is defined %}
-{% for mount in guest.smb_mounts %}
-After={{ mount.mount_point | regex_replace('^/', '') | replace('/', '-') }}.mount
-Requires={{ mount.mount_point | regex_replace('^/', '') | replace('/', '-') }}.mount
-{% endfor %}
-{% endif %}
+Description=Compose stack: {{ compose_stack.name }}
 
 [Service]
-Type=simple
-WorkingDirectory=/home/{{ vm.cloud_init.username }}/compose/{{ item.name }}
-ExecStartPre=/usr/bin/podman-compose pull
-ExecStart=/usr/bin/podman-compose up
-ExecStop=/usr/bin/podman-compose down
-Restart=always
-RestartSec=10
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=%h/.config/compose/{{ compose_stack.name }}
+ExecStart=/usr/bin/podman-compose -f compose.yml up -d
+ExecStop=/usr/bin/podman-compose -f compose.yml stop
+TimeoutStartSec=900
 
 [Install]
 WantedBy=default.target

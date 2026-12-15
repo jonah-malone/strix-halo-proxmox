@@ -1,9 +1,0 @@
-[Unit]
-Description={{ item.name }}
-
-[Service]
-ExecStart=/usr/bin/toolbox run -c {{ item.toolbox }} bash -c '{{ item.cmd }}'
-Restart=always
-
-[Install]
-WantedBy=default.target

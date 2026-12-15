@@ -1,0 +1,30 @@
+# Managed by Ansible host-config from the selected node's host.network settings.
+auto lo
+iface lo inet loopback
+
+iface {{ host.network.bridge_port }} inet manual
+
+auto vmbr0
+{% if host.network.vlan | default(none) %}
+iface vmbr0 inet manual
+{% else %}
+iface vmbr0 inet static
+	address {{ host.network.address }}
+	gateway {{ host.network.gateway }}
+{% endif %}
+	bridge-ports {{ host.network.bridge_port }}
+	bridge-stp off
+	bridge-fd 0
+{% if host.vlan_aware_bridge | default(false) %}
+	bridge-vlan-aware yes
+	bridge-vids 2-4094
+{% endif %}
+{% if host.network.vlan | default(none) %}
+
+auto vmbr0.{{ host.network.vlan }}
+iface vmbr0.{{ host.network.vlan }} inet static
+	address {{ host.network.address }}
+	gateway {{ host.network.gateway }}
+{% endif %}
+
+source /etc/network/interfaces.d/*

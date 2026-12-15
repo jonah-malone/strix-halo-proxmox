@@ -1,8 +1,102 @@
-- name: Configure Proxmox host
+---
+- name: Configure a selected standalone Strix Proxmox host
   hosts: proxmox_hosts
+  gather_facts: false
   become: true
-  vars_files:
-    - ../config/host.yml
-    - ../config/secrets.yml
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Check host selection and kernel pin
+      ansible.builtin.assert:
+        that:
+          - target_node | default('') | length > 0
+          - target_node == lookup('ansible.builtin.env', 'PVE_NODE')
+          - groups['proxmox_hosts'] == [target_node]
+          - inventory_hostname == target_node
+          - allow_changes | default(false) is sameas true
+          - architecture | default('') == 'x86_64'
+        fail_msg: Select one host with PVE_NODE, enable allow_changes in its inventory and pin 6.14.11-4-pve.
+        quiet: true
+      tags: [always]
+
+    - name: Require matching Strix host inputs
+      ansible.builtin.assert:
+        that:
+          - host is defined
+          - host.node == target_node
+          - host.kernel.pin_version == '6.14.11-4-pve'
+          - host.network.address.split('/')[0] == ansible_host
+          - host.local_datastore_content | length > 0
+          - host.kernel.required_boot_params | length > 0
+          - host.apt_repository in ['enterprise', 'no-subscription']
+          - host.gpu.pci_id is match('^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}[.][0-7]$')
+          - host.gpu.audio_pci_id is match('^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}[.][0-7]$')
+          - host.gpu.pci_id != host.gpu.audio_pci_id
+          - host.gpu.device_ids is match('^[0-9a-f]{4}:[0-9a-f]{4},[0-9a-f]{4}:[0-9a-f]{4}$')
+        fail_msg: Review the per-node host inputs, explicit APT repository, PCI identity and kernel pin before applying this role.
+        quiet: true
+      tags: [always]
+
+    - name: Refuse missing values or conflicting desired values for single-valued boot parameters
+      ansible.builtin.assert:
+        that:
+          - item is match('^[a-zA-Z0-9_.-]+=[^\\s]+$')
+          - >-
+            (item.split('=')[0] not in _single_valued_keys) or
+            ((host.kernel.required_boot_params
+              | select('match', '^' ~ (item.split('=')[0] | regex_escape) ~ '=')
+              | list) == [item])
+        quiet: true
+      vars:
+        _single_valued_keys: "{{ host.kernel.single_valued_boot_params | default(['iommu', 'kvm-amd.avic']) }}"
+      loop: "{{ host.kernel.required_boot_params }}"
+      tags: [always]
+
+    - name: Gather target facts after controller policy checks
+      ansible.builtin.setup:
+      tags: [always]
+
+    - name: Check live host identity and architecture
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.hostname == target_node
+          - ansible_facts.architecture == 'x86_64'
+          - ansible_facts.distribution == 'Debian'
+        fail_msg: Connected host is not the selected x86-64 Debian Proxmox target.
+        quiet: true
+      tags: [always]
+
+    - name: Check for cluster membership before any shared configuration changes
+      ansible.builtin.stat:
+        path: /etc/pve/corosync.conf
+      register: strix_cluster_config
+      tags: [always]
+
+    - name: Refuse clustered hosts
+      ansible.builtin.assert:
+        that: not strix_cluster_config.stat.exists
+        fail_msg: This role changes Proxmox storage and PCI mappings and is limited to standalone hosts.
+        quiet: true
+      tags: [always]
+
+    - name: Verify the configured devices by hardware identity
+      ansible.builtin.command:
+        argv: [lspci, -Dn, -s, "{{ item.path }}"]
+      loop:
+        - { path: "{{ host.gpu.pci_id }}", id: "{{ host.gpu.device_ids.split(',')[0] }}", class: '03[0-9a-f]{2}' }
+        - { path: "{{ host.gpu.audio_pci_id }}", id: "{{ host.gpu.device_ids.split(',')[1] }}", class: '040[13]' }
+      register: strix_pci_identity
+      changed_when: false
+      check_mode: false
+      failed_when: >-
+        strix_pci_identity.rc != 0 or
+        strix_pci_identity.stdout is not match('^' ~ (item.path | regex_escape) ~ ' ' ~ item.class ~ ': ' ~ item.id ~ '( |$)')
+      tags: [always]
+
+    - name: Record successful host preflight
+      ansible.builtin.set_fact:
+        strix_host_preflight_passed: true
+      tags: [always]
+
   roles:
-    - host-config
+    - role: host-config
+      when: strix_host_preflight_passed | default(false)

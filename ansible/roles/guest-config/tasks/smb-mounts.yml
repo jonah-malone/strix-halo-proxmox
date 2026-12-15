@@ -17,7 +17,9 @@
     mode: "0600"
   loop: "{{ guest.smb_mounts }}"
   become: true
+  diff: false
   no_log: true
+  register: smb_credentials
 
 - name: Create SMB mount point directories
   ansible.builtin.file:
@@ -27,7 +29,10 @@
     group: "{{ item.gid | default('1000') }}"
     mode: "0755"
   loop: "{{ guest.smb_mounts }}"
+  loop_control:
+    label: "{{ item.name }}"
   become: true
+  no_log: true
 
 - name: Create systemd mount units
   ansible.builtin.template:
@@ -37,7 +42,10 @@
     group: root
     mode: "0644"
   loop: "{{ guest.smb_mounts }}"
+  loop_control:
+    label: "{{ item.name }}"
   become: true
+  no_log: true
   register: smb_mount_units
 
 - name: Reload systemd daemon
@@ -52,4 +60,20 @@
     enabled: true
     state: started
   loop: "{{ guest.smb_mounts }}"
+  loop_control:
+    label: "{{ item.name }}"
   become: true
+  no_log: true
+
+- name: Restart SMB mounts when unit or credentials changed
+  ansible.builtin.systemd:
+    name: "{{ item.mount_point | regex_replace('^/', '') | replace('/', '-') }}.mount"
+    state: restarted
+  loop: "{{ guest.smb_mounts }}"
+  become: true
+  when: >-
+    smb_mount_units.changed
+    or (smb_credentials.results | default([])
+        | selectattr('item.name', 'equalto', item.name)
+        | selectattr('changed') | list | length > 0)
+  no_log: true

@@ -1,129 +1,116 @@
-locals {
-  secrets = yamldecode(file("../config/secrets.yml"))
-  config = merge(
-    yamldecode(file("../config/host.yml")),
-    yamldecode(file("../config/vms/${var.vm_config}.yml"))
-  )
+resource "proxmox_download_file" "image" {
+  node_name           = var.target.node_id
+  datastore_id        = var.target.image_store
+  content_type        = "import"
+  url                 = var.guest.image_url
+  file_name           = "${var.guest.name}-${var.guest.id}.qcow2"
+  checksum            = var.guest.image_checksum
+  checksum_algorithm  = "sha256"
+  verify              = true
+  overwrite           = false
+  overwrite_unmanaged = false
 }
 
-resource "proxmox_virtual_environment_download_file" "cloud_image" {
-  content_type = "import"
-  datastore_id = local.config.host.datastores.content
-  node_name    = local.config.host.node
-  url          = local.config.vm.cloud_image_url
-  file_name    = "${var.vm_config}.qcow2"
-}
+resource "proxmox_virtual_environment_vm" "guest" {
+  node_name = var.target.node_id
+  vm_id     = var.guest.id
+  name      = var.guest.name
+  machine   = var.target.machine
+  bios      = "ovmf"
 
-resource "proxmox_virtual_environment_file" "cloud_config" {
-  content_type = "snippets"
-  datastore_id = local.config.host.datastores.content
-  node_name    = local.config.host.node
+  # Never boot/autostart a new guest or connect it on the first apply.
+  started             = false
+  on_boot             = false
+  reboot_after_update = false
 
-  source_raw {
-    data = <<-EOF
-    #cloud-config
-    hostname: ${local.config.vm.cloud_init.hostname}
-    manage_etc_hosts: true
-    users:
-      - name: ${local.config.vm.cloud_init.username}
-        groups: wheel
-        sudo: ALL=(ALL) NOPASSWD:ALL
-        shell: /bin/bash
-        lock_passwd: true
-        ssh_authorized_keys: ${jsonencode(local.secrets.ssh_public_keys)}
-    packages: ${jsonencode(local.config.guest.packages)}
-    runcmd:
-      - systemctl enable --now qemu-guest-agent
-    EOF
-    file_name = "vm-${local.config.vm.id}-cloud-init.yaml"
-  }
-}
+  # Only delete attached disks; never sweep shared storage or unrelated jobs.
+  purge_on_destroy                     = false
+  delete_unreferenced_disks_on_destroy = false
 
-resource "proxmox_virtual_environment_vm" "vm" {
-  node_name = local.config.host.node
-  vm_id     = local.config.vm.id
-  name      = local.config.vm.name
-
-  on_boot = try(local.config.vm.gpu_passthrough, false) ? false : true
-
-  agent {
-    enabled = true
-    type    = "virtio"
+  # Trusted first-boot console for cloud-init host key enrollment.
+  serial_device {
+    device = "socket"
   }
 
-  bios    = "ovmf"
-  machine = "q35,viommu=virtio"
-
+  # PVE defaults to x86_64; explicitly setting arch requires a root ticket.
   cpu {
-    cores   = local.config.vm.cores
-    sockets = 1
-    type    = "host"
+    cores        = var.guest.cores
+    type         = "host"
+    architecture = var.target.architecture == "x86_64" ? null : var.target.architecture
   }
-
   memory {
-    dedicated = local.config.vm.memory_mb
+    dedicated = var.guest.memory_mb
+    floating  = 0
   }
-
-  operating_system {
-    type = "l26"
-  }
-
   scsi_hardware = "virtio-scsi-single"
-
   efi_disk {
-    datastore_id      = local.config.host.datastores.disks
+    datastore_id      = var.target.disk_store
     type              = "4m"
-    pre_enrolled_keys = true
+    pre_enrolled_keys = false
   }
-
   disk {
-    datastore_id = local.config.host.datastores.disks
+    datastore_id = var.target.disk_store
     interface    = "scsi0"
-    size         = local.config.vm.disk_gb
-    discard      = "on"
-    iothread     = true
-    import_from  = proxmox_virtual_environment_download_file.cloud_image.id
+    size         = var.guest.disk_gb
+    import_from  = proxmox_download_file.image.id
   }
-
   initialization {
-    datastore_id      = local.config.host.datastores.disks
-    user_data_file_id = proxmox_virtual_environment_file.cloud_config.id
+    datastore_id = var.target.disk_store
     ip_config {
       ipv4 {
-        address = local.config.vm.network.address
-        gateway = local.config.vm.network.gateway
+        address = var.guest.address
+        gateway = var.guest.gateway
       }
     }
+    user_account {
+      username = var.guest.username
+      keys     = var.guest.ssh_public_keys
+    }
   }
-
   network_device {
-    bridge   = "vmbr0"
-    model    = "virtio"
-    firewall = true
+    bridge       = var.target.bridge
+    model        = "virtio"
+    firewall     = true
+    vlan_id      = var.guest.vlan
+    disconnected = true
   }
-
   dynamic "hostpci" {
-    for_each = try(local.config.vm.gpu_passthrough, false) ? [
-      {
-        device   = "hostpci0"
-        mapping  = local.config.host.gpu.gpu_mapping
-        rom_file = "vbios_1002_1586.bin"
-      },
-      {
-        device   = "hostpci1"
-        mapping  = local.config.host.gpu.audio_mapping
-        rom_file = "AMDGopDriver.rom"
-      }
-    ] : []
+    for_each = var.guest.gpu_passthrough ? {
+      hostpci0 = { mapping = var.target.gpu_mapping, rom = "vbios_1002_1586.bin" }
+      hostpci1 = { mapping = var.target.audio_mapping, rom = "AMDGopDriver.rom" }
+    } : {}
     content {
-      device   = hostpci.value.device
+      device   = hostpci.key
       mapping  = hostpci.value.mapping
-      pcie     = true
-      rom_file = hostpci.value.rom_file
+      rom_file = hostpci.value.rom
       rombar   = true
-      xvga     = false
+      pcie     = true
+      xvga     = hostpci.key == "hostpci0" && var.guest.physical_display ? true : null
     }
   }
+  dynamic "vga" {
+    for_each = var.guest.physical_display ? [1] : []
+    content {
+      type = "none"
+    }
+  }
+  boot_order = ["scsi0"]
 
-  boot_order = ["scsi0", "net0"]
+  lifecycle {
+    # Operators control runtime power and link state after creation. Keep
+    # autostart, the bridge and the VLAN under Terraform management.
+    ignore_changes = [started, network_device[0].disconnected, disk[0].import_from]
+    precondition {
+      condition     = var.guest.architecture == var.target.architecture
+      error_message = "The guest image architecture must match the selected node."
+    }
+    precondition {
+      condition = !var.guest.gpu_passthrough || (
+        var.target.architecture == "x86_64" &&
+        try(trimspace(var.target.gpu_mapping) != "", false) &&
+        try(trimspace(var.target.audio_mapping) != "", false)
+      )
+      error_message = "GPU passthrough requires an x86_64 target with both GPU and audio PCI mappings."
+    }
+  }
 }

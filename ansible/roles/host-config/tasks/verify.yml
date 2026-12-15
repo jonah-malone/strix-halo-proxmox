@@ -1,197 +1,210 @@
 ---
+# Strict post-reboot verification. Imported with the `never` tag, so this file
+# only runs for an explicit `--tags verify` (host-verify.sh does exactly that).
+# It inspects the live kernel, so it must not run as part of a normal setup.
+
 - name: Detect bootloader type
   ansible.builtin.shell:
     cmd: dpkg -l grub-efi-amd64 grub-pc 2>/dev/null | grep -q '^ii' && echo 'grub' || echo 'systemd-boot'
   register: bootloader_type
   changed_when: false
   failed_when: false
+  check_mode: false
 
-- name: Check GRUB configuration
+# Verify what actually booted, not just the pin file. GRUB selection is managed
+# separately through /etc/default/grub.d/99-pinned-kernel.cfg.
+- name: Assert the running kernel matches the pinned kernel
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.kernel == host.kernel.pin_version
+    fail_msg: >-
+      Running kernel {{ ansible_facts.kernel }} != pinned {{ host.kernel.pin_version }}.
+      Re-run host setup to configure the bootloader default, then reboot.
+      On GRUB check /etc/default/grub.d/99-pinned-kernel.cfg and update-grub;
+      do not purge the running kernel.
+    success_msg: "Running pinned kernel {{ ansible_facts.kernel }}"
+
+- name: Check installed signed kernel and persistent Proxmox pin
   ansible.builtin.shell:
-    cmd: grep '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub
+    cmd: |
+      set -euo pipefail
+      [[ $(dpkg-query -W -f='${Status}' "proxmox-kernel-$PIN-signed") == 'install ok installed' ]]
+      [[ -s /boot/vmlinuz-$PIN && -s /boot/initrd.img-$PIN ]]
+      selected=$(proxmox-boot-tool kernel list | awk '/^Pinned kernel:$/ { getline; print $1 }')
+      [[ $selected == "$PIN" ]]
+    executable: /bin/bash
+  environment:
+    PIN: "{{ host.kernel.pin_version }}"
+  changed_when: false
+  check_mode: false
+
+- name: Read live kernel command line
+  ansible.builtin.slurp:
+    src: /proc/cmdline
+  register: live_cmdline_raw
+
+- name: Build live boot token list
+  ansible.builtin.set_fact:
+    live_boot_tokens: "{{ (live_cmdline_raw.content | b64decode).split() }}"
+    single_valued_boot_keys: "{{ host.kernel.single_valued_boot_params | default(['iommu', 'kvm-amd.avic']) }}"
+
+# Exact tokens, not key presence: iommu=off must fail even though the "iommu"
+# key exists. For single-valued keys a second token with another value is also
+# rejected; additive parameters (video=, initcall_blacklist=) may repeat.
+- name: Assert required boot parameters are effective with their exact values
+  ansible.builtin.assert:
+    that:
+      - item in live_boot_tokens
+      - (('=' not in item) or
+         (item.split('=')[0] not in single_valued_boot_keys) or
+         ((live_boot_tokens | select('match', '^' ~ (item.split('=')[0] | regex_escape) ~ '=') | unique | list) == [item]))
+    fail_msg: >-
+      Boot parameter {{ item }} is not effective on the running kernel.
+      Live command line: {{ live_boot_tokens | join(' ') }}
+    quiet: true
+  loop: "{{ host.kernel.required_boot_params }}"
+
+- name: Read persistent boot command line (GRUB)
+  ansible.builtin.shell:
+    cmd: grep '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub | sed 's/^GRUB_CMDLINE_LINUX_DEFAULT="//;s/"$//'
   register: grub_config
   changed_when: false
   failed_when: false
+  check_mode: false
   when: "'grub' in bootloader_type.stdout"
 
-- name: Check systemd-boot configuration
-  ansible.builtin.shell:
-    cmd: cat /etc/kernel/cmdline
+- name: Read persistent boot command line (systemd-boot)
+  ansible.builtin.slurp:
+    src: /etc/kernel/cmdline
   register: systemd_boot_config
-  changed_when: false
   failed_when: false
   when: "'systemd-boot' in bootloader_type.stdout"
 
-- name: Check IOMMU is enabled in kernel
-  ansible.builtin.shell:
-    cmd: dmesg | grep -i "AMD-Vi" | head -5
-  register: iommu_check
-  changed_when: false
-  failed_when: false
+- name: Build persistent boot token list
+  ansible.builtin.set_fact:
+    configured_boot_tokens: "{{ (grub_config.stdout | default('')).split() if 'grub' in bootloader_type.stdout else (systemd_boot_config.content | default('') | b64decode).split() }}"
 
-- name: Verify IOMMU groups exist
-  ansible.builtin.shell:
-    cmd: find /sys/kernel/iommu_groups/ -type l | wc -l
-  register: iommu_groups_count
-  changed_when: false
+- name: Assert required boot parameters are persisted in the boot configuration
+  ansible.builtin.assert:
+    that:
+      - item in configured_boot_tokens
+      - (('=' not in item) or
+         (item.split('=')[0] not in single_valued_boot_keys) or
+         ((configured_boot_tokens | select('match', '^' ~ (item.split('=')[0] | regex_escape) ~ '=') | unique | list) == [item]))
+    fail_msg: >-
+      Boot parameter {{ item }} is missing or conflicts with another token in the configured boot command line
+      ({{ 'GRUB' if 'grub' in bootloader_type.stdout else '/etc/kernel/cmdline' }}).
+      The next reboot would come up with the wrong values even if the current
+      kernel is correct.
+    quiet: true
+  loop: "{{ host.kernel.required_boot_params }}"
 
-- name: Check GPU driver binding
-  ansible.builtin.shell:
-    cmd: lspci -nnk -d {{ host.gpu.device_ids.split(',')[0] }} | grep -E "Kernel driver in use|Kernel modules"
-  register: gpu_driver
-  changed_when: false
-  failed_when: false
+- name: Inspect generated GRUB configuration
+  ansible.builtin.import_tasks: grub-default.yml
+  when: "'grub' in bootloader_type.stdout"
 
-- name: Extract GPU driver in use
+- name: Require the pinned entry as the next unattended GRUB boot
   ansible.builtin.shell:
-    cmd: lspci -nnk -d {{ host.gpu.device_ids.split(',')[0] }} | grep "Kernel driver in use" | awk '{print $5}'
-  register: gpu_driver_name
+    cmd: |
+      set -eu
+      grep -Fxq "GRUB_TOP_LEVEL=\"/boot/vmlinuz-$PIN\"" /etc/default/grub.d/99-pinned-kernel.cfg
+      grep -Fxq 'GRUB_DEFAULT=0' /etc/default/grub.d/99-pinned-kernel.cfg
+  environment:
+    PIN: "{{ host.kernel.pin_version }}"
   changed_when: false
-  failed_when: false
+  check_mode: false
+  when: "'grub' in bootloader_type.stdout"
+  failed_when: grub_pin_check.rc != 0 or grub_default_entry.rc != 0
+  register: grub_pin_check
 
-- name: Check audio device driver binding
+- name: Verify the GPU warmup completed during the current boot
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - --property=UnitFileState,ActiveState,SubState,Result,ExecMainStatus,InvocationID
+      - gpu-warmup.service
+  register: gpu_warmup_status
+  changed_when: false
+  check_mode: false
+
+- name: Require an enabled, successful GPU warmup invocation
+  ansible.builtin.assert:
+    that:
+      - _required_status | difference(gpu_warmup_status.stdout_lines) | length == 0
+      - gpu_warmup_status.stdout_lines | select('match', '^InvocationID=(?!0{32}$)[0-9a-f]{32}$') | list | length == 1
+    fail_msg: GPU warmup did not complete on this boot. Do not start a GPU guest; inspect `journalctl -b -u gpu-warmup.service` on the host.
+    quiet: true
+  vars:
+    _required_status: [UnitFileState=enabled, ActiveState=active, SubState=exited, Result=success, ExecMainStatus=0]
+
+- name: Require the idle GPU and audio drivers in their own IOMMU groups
   ansible.builtin.shell:
-    cmd: lspci -nnk -d {{ host.gpu.device_ids.split(',')[1] }} | grep -E "Kernel driver in use|Kernel modules"
-  register: audio_driver
+    cmd: |
+      set -eu
+      dev="/sys/bus/pci/devices/$PCI_PATH"
+      driver=$(readlink -e "$dev/driver")
+      group=$(readlink -e "$dev/iommu_group")
+      set -- "$group"/devices/*
+      if [ "${driver##*/}" != "$DRIVER" ] || [ "$#" -ne 1 ] || [ "${1##*/}" != "$PCI_PATH" ]; then
+        echo "Expected $PCI_PATH on $DRIVER in an isolated IOMMU group; found ${driver##*/}, group ${group##*/}." >&2
+        exit 1
+      fi
+      if [ "$DRIVER" = vfio-pci ]; then
+        test -c /dev/vfio/vfio && test -c "/dev/vfio/${group##*/}"
+      fi
+  environment:
+    PCI_PATH: "{{ item.path }}"
+    DRIVER: "{{ item.driver }}"
+  loop:
+    - { path: "{{ host.gpu.pci_id }}", driver: amdgpu }
+    - { path: "{{ host.gpu.audio_pci_id }}", driver: vfio-pci }
   changed_when: false
-  failed_when: false
+  check_mode: false
 
-- name: Extract audio driver in use
+- name: Verify the configured VFIO device IDs and VGA policy
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -Fxq
+      - "options vfio-pci ids={{ host.gpu.device_ids }} disable_vga=1"
+      - /etc/modprobe.d/vfio.conf
+  changed_when: false
+  check_mode: false
+
+- name: Inspect the current boot kernel journal for GPU and IOMMU failures
   ansible.builtin.shell:
-    cmd: lspci -nnk -d {{ host.gpu.device_ids.split(',')[1] }} | grep "Kernel driver in use" | awk '{print $5}'
-  register: audio_driver_name
+    cmd: |
+      set -o pipefail
+      journalctl -b -k --no-pager -o cat | awk '
+        tolower($0) ~ /isp_genpd_remove_device|kernel bug|oops:|kernel panic|panic:|amdgpu.*(probe.*fail|timed out|timeout|gpu reset|psp.*fail|smu.*fail|tmr.*fail)|vfio.*(failed|error)|amd-vi.*(io_page_fault|event logged)/ { bad = 1 }
+        END { if (NR == 0 || bad) exit 1 }
+      '
+    executable: /bin/bash
   changed_when: false
-  failed_when: false
+  check_mode: false
 
-- name: Check VFIO modules loaded
-  ansible.builtin.shell:
-    cmd: lsmod | grep vfio
-  register: vfio_modules
-  changed_when: false
-  failed_when: false
-
-- name: Check VFIO devices exist
-  ansible.builtin.shell:
-    cmd: ls -1 /dev/vfio/ | grep -E '^[0-9]+$' | wc -l
-  register: vfio_devices_count
-  changed_when: false
-  failed_when: false
-
-- name: List VFIO devices for display
-  ansible.builtin.shell:
-    cmd: ls -la /dev/vfio/
-  register: vfio_devices_list
-  changed_when: false
-  failed_when: false
-
-- name: Check VBIOS file exists
+- name: Inspect the passthrough VBIOS
   ansible.builtin.stat:
     path: "/usr/share/kvm/{{ vbios_filename }}"
   register: vbios_file_check
 
-- name: Check AMDGopDriver.rom exists
+- name: Inspect the passthrough GOP ROM
   ansible.builtin.stat:
     path: "/usr/share/kvm/{{ amdgop_rom }}"
+    checksum_algorithm: sha256
   register: amdgop_file_check
 
-- name: Check /etc/modprobe.d/vfio.conf content
-  ansible.builtin.shell:
-    cmd: cat /etc/modprobe.d/vfio.conf
-  register: vfio_conf_content
-  changed_when: false
-  failed_when: false
+- name: Require a nonempty VBIOS and the reviewed GOP ROM
+  ansible.builtin.assert:
+    that:
+      - vbios_file_check.stat.isreg | default(false)
+      - vbios_file_check.stat.size > 0
+      - amdgop_file_check.stat.isreg | default(false)
+      - amdgop_file_check.stat.checksum == amdgop_checksum.sha256
+      - amdgop_file_check.stat.size == amdgop_checksum.size
+    quiet: true
 
-- name: Check /etc/modprobe.d/blacklist-gpu.conf content
-  ansible.builtin.shell:
-    cmd: cat /etc/modprobe.d/blacklist-gpu.conf
-  register: blacklist_conf_content
-  changed_when: false
-  failed_when: false
-
-- name: Generate verification report
+- name: Report success of the idle GPU host checks
   ansible.builtin.debug:
-    msg:
-      - "=================================="
-      - "GPU PASSTHROUGH VERIFICATION REPORT"
-      - "=================================="
-      - ""
-      - "0. BOOTLOADER:"
-      - "   Type: {{ bootloader_type.stdout | trim }}"
-      - "   {% if 'grub' in bootloader_type.stdout %}Config: {{ grub_config.stdout | default('N/A') }}{% endif %}"
-      - "   {% if 'systemd-boot' in bootloader_type.stdout %}Config: {{ systemd_boot_config.stdout | default('N/A') }}{% endif %}"
-      - ""
-      - "1. IOMMU STATUS:"
-      - "   {{ '✅ ENABLED' if (iommu_check.stdout | length > 0) else '❌ NOT FOUND' }}"
-      - "   IOMMU Groups: {{ iommu_groups_count.stdout | trim }}"
-      - "   {% if iommu_check.stdout %}{{ iommu_check.stdout_lines[0] }}{% endif %}"
-      - ""
-      - "2. GPU DRIVER BINDING ({{ host.gpu.device_ids.split(',')[0] }}):"
-      - "   Driver: {{ gpu_driver_name.stdout | trim | default('UNKNOWN') }}"
-      - "   {{ '✅ BOUND TO vfio-pci' if (gpu_driver_name.stdout | trim == 'vfio-pci') else '✅ BOUND TO amdgpu (warmup active)' if (gpu_driver_name.stdout | trim == 'amdgpu') else '❌ UNEXPECTED DRIVER: ' + (gpu_driver_name.stdout | trim | default('NONE')) }}"
-      - "   {{ gpu_driver.stdout_lines | join('\n   ') if gpu_driver.stdout else 'No output' }}"
-      - ""
-      - "3. AUDIO DEVICE BINDING ({{ host.gpu.device_ids.split(',')[1] }}):"
-      - "   Driver: {{ audio_driver_name.stdout | trim | default('UNKNOWN') }}"
-      - "   {{ '✅ BOUND TO vfio-pci' if (audio_driver_name.stdout | trim == 'vfio-pci') else '❌ EXPECTED vfio-pci, GOT: ' + (audio_driver_name.stdout | trim | default('NONE')) }}"
-      - "   {{ audio_driver.stdout_lines | join('\n   ') if audio_driver.stdout else 'No output' }}"
-      - ""
-      - "4. VFIO MODULES:"
-      - "   {{ '✅ LOADED' if (vfio_modules.stdout | length > 0) else '❌ NOT LOADED' }}"
-      - "   {{ vfio_modules.stdout_lines | join('\n   ') if vfio_modules.stdout else 'No modules found' }}"
-      - ""
-      - "5. VFIO DEVICES:"
-      - "   {{ '✅ FOUND (' + vfio_devices_count.stdout + ' devices)' if (vfio_devices_count.stdout | int > 0) else '❌ NO DEVICES' }}"
-      - "   {{ vfio_devices_list.stdout_lines | join('\n   ') if vfio_devices_list.stdout else 'No devices found' }}"
-      - ""
-      - "6. ROM FILES:"
-      - "   VBIOS: {{ '✅ EXISTS (' + (vbios_file_check.stat.size | string) + ' bytes)' if vbios_file_check.stat.exists else '❌ MISSING' }}"
-      - "   AMDGopDriver: {{ '✅ EXISTS (' + (amdgop_file_check.stat.size | string) + ' bytes)' if amdgop_file_check.stat.exists else '❌ MISSING' }}"
-      - ""
-      - "7. BOOT PARAMETERS (configured in {{ 'GRUB' if 'grub' in bootloader_type.stdout else '/etc/kernel/cmdline' }}):"
-      - "   {% set cmdline = systemd_boot_config.stdout | default('') if 'systemd-boot' in bootloader_type.stdout else grub_config.stdout | default('') %}{% for param in host.kernel.required_boot_params %}{{ '✅ ' + param if param in cmdline else '❌ ' + param + ' MISSING' }}{{ '\n   ' if not loop.last else '' }}{% endfor %}"
-      - ""
-      - "8. MODPROBE CONFIGURATION FILES:"
-      - "   /etc/modprobe.d/vfio.conf:"
-      - "   {{ '  ✅ ids=' + host.gpu.device_ids if ('ids=' + host.gpu.device_ids in vfio_conf_content.stdout) else '  ❌ GPU PCI IDs MISSING' }}"
-      - "   {{ '  ✅ disable_vga=1' if ('disable_vga=1' in vfio_conf_content.stdout) else '  ❌ disable_vga=1 MISSING' }}"
-      - "   {{ '  ✅ softdep amdgpu pre: vfio-pci' if ('softdep amdgpu pre: vfio-pci' in vfio_conf_content.stdout) else '  ❌ softdep amdgpu MISSING' }}"
-      - "   {{ '  ✅ softdep snd_hda_intel pre: vfio-pci' if ('softdep snd_hda_intel pre: vfio-pci' in vfio_conf_content.stdout) else '  ❌ softdep snd_hda_intel MISSING' }}"
-      - ""
-      - "   /etc/modprobe.d/blacklist-gpu.conf:"
-      - "   {{ '  ✅ blacklist radeon' if ('blacklist radeon' in blacklist_conf_content.stdout) else '  ❌ blacklist radeon MISSING' }}"
-      - "   {{ '  ✅ blacklist snd_hda_intel' if ('blacklist snd_hda_intel' in blacklist_conf_content.stdout) else '  ❌ blacklist snd_hda_intel MISSING' }}"
-      - ""
-      - "=================================="
-      - "{% set cmdline = systemd_boot_config.stdout | default('') if 'systemd-boot' in bootloader_type.stdout else grub_config.stdout | default('') %}OVERALL STATUS: {{ '✅ READY FOR GPU PASSTHROUGH' if (
-        (iommu_check.stdout | length > 0) and
-        (gpu_driver_name.stdout | trim in ['vfio-pci', 'amdgpu']) and
-        (audio_driver_name.stdout | trim == 'vfio-pci') and
-        (vfio_modules.stdout | length > 0) and
-        (vfio_devices_count.stdout | int > 0) and
-        vbios_file_check.stat.exists and
-        amdgop_file_check.stat.exists and
-        ('disable_vga=1' in vfio_conf_content.stdout) and
-        (host.kernel.required_boot_params | select('in', cmdline) | list | length == host.kernel.required_boot_params | length)
-        ) else '❌ CONFIGURATION INCOMPLETE' }}"
-      - "=================================="
-
-- name: Set verification result fact
-  ansible.builtin.set_fact:
-    gpu_passthrough_ready: >-
-      {% set cmdline = systemd_boot_config.stdout | default('') if 'systemd-boot' in bootloader_type.stdout else grub_config.stdout | default('') %}
-      {{
-        (iommu_check.stdout | length > 0) and
-        (gpu_driver_name.stdout | trim in ['vfio-pci', 'amdgpu']) and
-        (audio_driver_name.stdout | trim == 'vfio-pci') and
-        (vfio_modules.stdout | length > 0) and
-        (vfio_devices_count.stdout | int > 0) and
-        vbios_file_check.stat.exists and
-        amdgop_file_check.stat.exists and
-        ('disable_vga=1' in vfio_conf_content.stdout) and
-        (host.kernel.required_boot_params | select('in', cmdline) | list | length == host.kernel.required_boot_params | length)
-      }}
-
-- name: Fail if configuration is incomplete
-  ansible.builtin.fail:
-    msg: "GPU passthrough configuration is incomplete. Review the report above."
-  when: not gpu_passthrough_ready
+    msg: The running pin, GPU warmup and idle GPU/audio bindings have been verified. Confirm the target guest owns both mappings exclusively before starting it.

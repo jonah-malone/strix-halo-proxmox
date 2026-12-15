@@ -1,0 +1,76 @@
+---
+# PVE can select a generated submenu path instead of index zero.
+- name: Inspect the generated GRUB default kernel, initramfs and boot parameters
+  ansible.builtin.shell:
+    cmd: |
+      if [ ! -s /boot/grub/grub.cfg ]; then exit 1; fi
+      if [ -e /boot/grub/grubenv ]; then
+        env_contents=$(grub-editenv /boot/grub/grubenv list) || exit 1
+        if printf '%s\n' "$env_contents" | grep -q '^next_entry=.'; then exit 1; fi
+      fi
+      awk '
+        BEGIN {
+          split(ENVIRON["REQUIRED_BOOT_PARAMS"], wanted, " ")
+          split(ENVIRON["SINGLE_VALUED_BOOT_PARAMS"], keys, " ")
+          for (i in keys) single[keys[i]] = 1
+          pin = ENVIRON["KERNEL_PIN"]
+        }
+        $1 == "set" && $2 ~ /^default=/ {
+          if ($2 == "default=\"${next_entry}\"") next
+          if (++defaults != 1 || NF != 2) exit 1
+          choice = substr($2, 10, length($2) - 10)
+          if ($2 != "default=\"" choice "\"") exit 1
+          if (choice != "0") {
+            if (split(choice, ids, ">") != 2 || ids[1] !~ /^gnulinux-advanced-[a-fA-F0-9-]+$/) exit 1
+            uuid = substr(ids[1], length("gnulinux-advanced-") + 1)
+            if (ids[2] != "gnulinux-" pin "-advanced-" uuid) exit 1
+          }
+        }
+        $1 == "menuentry" || $1 == "submenu" {
+          if (entry) exit
+          if (defaults != 1) exit 1
+          if (choice == "0") {
+            if ($1 != "menuentry") exit 1
+            entry = 1
+          } else {
+            id = $(NF-1)
+            gsub(/^\047|\047$/, "", id)
+            if ($1 == "submenu") selected = id == ids[1]
+            else if (selected && id == ids[2]) entry = 1
+          }
+        }
+        entry && $1 ~ /^linux(efi)?$/ && !linux_seen {
+          linux_seen = 1
+          image = $2
+          sub(/^.*\//, "", image)
+          kernel_ok = image == ("vmlinuz-" pin)
+          for (i = 3; i <= NF; i++) {
+            seen[$i] = 1
+            key = $i
+            sub(/=.*/, "", key)
+            if (key in single) {
+              if (key in values && values[key] != $i) conflict = 1
+              values[key] = $i
+            }
+          }
+        }
+        entry && $1 ~ /^initrd(efi)?$/ && linux_seen {
+          for (i = 2; i <= NF; i++) {
+            image = $i
+            sub(/^.*\//, "", image)
+            if (image == "initrd.img-" pin) initrd_ok = 1
+          }
+        }
+        END {
+          for (i in wanted) if (!(wanted[i] in seen)) missing = 1
+          if (!entry || !kernel_ok || !initrd_ok || missing || conflict) exit 1
+        }
+      ' /boot/grub/grub.cfg
+  environment:
+    KERNEL_PIN: "{{ host.kernel.pin_version }}"
+    REQUIRED_BOOT_PARAMS: "{{ host.kernel.required_boot_params | join(' ') }}"
+    SINGLE_VALUED_BOOT_PARAMS: "{{ single_valued_boot_keys | join(' ') }}"
+  register: grub_default_entry
+  changed_when: false
+  failed_when: grub_default_entry.rc not in [0, 1]
+  check_mode: false

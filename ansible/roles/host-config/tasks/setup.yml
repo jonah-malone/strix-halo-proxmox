@@ -1,76 +1,224 @@
 ---
+# Configure the next boot before enabling warmup. PCI mappings depend on the
+# actual IOMMU groups and are only configured on the supported running kernel.
+#
+# Read-only probes carry `check_mode: false` so expressions that depend on their
+# registers still evaluate during --check runs. Every write remains skipped by
+# check mode.
+
+- name: Inspect installer enterprise repository files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/apt/sources.list.d/pve-enterprise.sources
+    - /etc/apt/sources.list.d/ceph.sources
+  register: enterprise_sources
+  when: host.apt_repository | default('enterprise') == 'no-subscription'
+  tags: [kernel, warmup]
+
+- name: Disable installer enterprise repositories for unsubscribed hosts
+  ansible.builtin.lineinfile:
+    path: "{{ item.item }}"
+    regexp: '^Enabled:'
+    line: 'Enabled: no'
+    backup: true
+  loop: "{{ enterprise_sources.results }}"
+  register: disabled_enterprise_sources
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - host.apt_repository | default('enterprise') == 'no-subscription'
+    - item.stat.exists
+  tags: [kernel, warmup]
+
+- name: Configure Proxmox no-subscription repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/pve-no-subscription.sources
+    mode: "0644"
+    content: |
+      Types: deb
+      URIs: https://download.proxmox.com/debian/pve
+      Suites: {{ ansible_facts.distribution_release }}
+      Components: pve-no-subscription
+      Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+  register: configured_pve_repository
+  when: host.apt_repository | default('enterprise') == 'no-subscription'
+  tags: [kernel, warmup]
+
 - name: Update apt package lists
   ansible.builtin.apt:
     update_cache: true
+    cache_valid_time: "{{ 0 if disabled_enterprise_sources is changed or configured_pve_repository is changed else 3600 }}"
+  changed_when: false
+  when: not ansible_check_mode
+  tags: [kernel, warmup]
 
 - name: Check local datastore content types
   ansible.builtin.shell:
-    cmd: "pvesh get /storage/local --output-format json | python3 -c \"import sys,json; print(json.load(sys.stdin).get('content',''))\""
+    cmd: >-
+      pvesh get /storage/local --output-format json |
+      python3 -c 'import sys,json; c=json.load(sys.stdin).get("content") or ""; c=c if isinstance(c,str) else ",".join(c); print(",".join(sorted({t.strip() for t in c.split(",") if t.strip()})))'
   register: local_datastore_content
   changed_when: false
+  check_mode: false
 
 - name: Enable required content types on local datastore
   ansible.builtin.command:
-    cmd: "pvesm set local --content {{ host.local_datastore_content | join(',') }}"
-  when: "host.local_datastore_content | join(',') != local_datastore_content.stdout"
+    cmd: "pvesm set local --content {{ host.local_datastore_content | sort | join(',') }}"
+  when: (host.local_datastore_content | sort | join(',')) != (local_datastore_content.stdout | trim)
 
+- name: Check vmbr0 VLAN-aware state
+  ansible.builtin.shell:
+    cmd: "pvesh get /nodes/{{ host.node }}/network/vmbr0 --output-format json | python3 -c \"import sys,json; d=json.load(sys.stdin); print('1' if d.get('bridge_vlan_aware') == 1 else '0')\""
+  register: vmbr0_vlan_aware
+  changed_when: false
+  check_mode: false
+  when:
+    - not (host.network.manage | default(false))
+    - host.vlan_aware_bridge | default(false)
+  tags: [network]
+
+- name: Enable VLAN-aware on vmbr0
+  ansible.builtin.command:
+    cmd: "pvesh set /nodes/{{ host.node }}/network/vmbr0 --type bridge -vlan_aware 1 -bridge_vids '2-4094'"
+  when:
+    - not (host.network.manage | default(false))
+    - host.vlan_aware_bridge | default(false)
+    - vmbr0_vlan_aware.stdout != '1'
+  notify: Reload PVE network configuration
+  tags: [network]
+
+- name: Read existing network configuration
+  ansible.builtin.slurp:
+    src: /etc/network/interfaces
+  register: existing_interfaces
+  failed_when: false
+  when: host.network.manage | default(false)
+  tags: [network]
+
+- name: Assert network rewrite prerequisites
+  ansible.builtin.assert:
+    that:
+      - host.network.address is defined
+      - host.network.gateway is defined
+      - host.network.bridge_port is defined
+      - host.network.bridge_port | length > 0
+      - not host.network.bridge_port.startswith('vmbr')
+      - existing_interfaces.content is defined
+    fail_msg: >-
+      host.network.manage is enabled but prerequisites are not met:
+      address, gateway and a non-bridge bridge_port are required, and
+      /etc/network/interfaces must exist. Nothing was changed.
+    quiet: true
+  when: host.network.manage | default(false)
+  tags: [network]
+
+- name: Check the configured bridge port exists
+  ansible.builtin.stat:
+    path: "/sys/class/net/{{ host.network.bridge_port }}"
+  register: bridge_port_link
+  when: host.network.manage | default(false)
+  tags: [network]
+
+- name: Inspect existing network configuration against the managed layout
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ role_path }}/files/interfaces-preflight.py"
+      - "{{ host.network.bridge_port }}"
+      - "{{ host.network.vlan | default('', true) }}"
+      - "{{ 'yes' if host.vlan_aware_bridge | default(false) else 'no' }}"
+    stdin: "{{ existing_interfaces.content | b64decode }}"
+  delegate_to: localhost
+  become: false
+  register: network_preflight
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: host.network.manage | default(false)
+  tags: [network]
+
+- name: Collect network preflight errors
+  ansible.builtin.set_fact:
+    network_preflight_errors: "{{ (network_preflight.stdout | from_json).errors }}"
+  when:
+    - host.network.manage | default(false)
+    - network_preflight.rc == 0
+  tags: [network]
+
+- name: Refuse to overwrite unsupported or unexpected network topology
+  ansible.builtin.assert:
+    that:
+      - bridge_port_link.stat.exists
+      - network_preflight.rc == 0
+      - (network_preflight.stdout | from_json).ok | bool
+    fail_msg: |
+      Refusing to overwrite /etc/network/interfaces; nothing was changed.
+      {{ network_preflight_errors | default([network_preflight.stderr | default('preflight did not run')]) | join('\n  - ') }}
+      Requested bridge port: {{ host.network.bridge_port }} (exists: {{ bridge_port_link.stat.exists }})
+      Reconcile manually, or keep host.network.manage: false to preserve the
+      installer-managed network.
+  when: host.network.manage | default(false)
+  tags: [network]
+
+- name: Template /etc/network/interfaces
+  ansible.builtin.template:
+    src: interfaces.j2
+    dest: /etc/network/interfaces
+    mode: "0644"
+    backup: true
+  when: host.network.manage | default(false)
+  notify: Reload interfaces
+  tags: [network]
+
+# Package presence only selects which configuration file is written; it does
+# not authorise deleting anything. /etc/kernel/cmdline is kept untouched below.
 - name: Detect bootloader type
   ansible.builtin.shell:
     cmd: dpkg -l grub-efi-amd64 grub-pc 2>/dev/null | grep -q '^ii' && echo 'grub' || echo 'systemd-boot'
   register: bootloader_type
   changed_when: false
   failed_when: false
+  check_mode: false
+  tags: [kernel, warmup]
+
+# /etc/kernel/cmdline is deliberately kept on GRUB hosts: deleting it cannot be
+# proven safe (the file is inert while GRUB boots, but would become the default
+# command line if the host ever switched to systemd-boot).
 
 - name: Check if /etc/kernel/cmdline exists
   ansible.builtin.stat:
     path: /etc/kernel/cmdline
   register: kernel_cmdline_file
   when: "'systemd-boot' in bootloader_type.stdout"
+  tags: [kernel, warmup]
 
-- name: Read current /etc/kernel/cmdline
+- name: Read managed /etc/kernel/cmdline
   ansible.builtin.slurp:
     src: /etc/kernel/cmdline
-  register: current_cmdline_b64
+  register: kernel_cmdline_raw
   when:
     - "'systemd-boot' in bootloader_type.stdout"
     - kernel_cmdline_file.stat.exists
+  tags: [kernel, warmup]
 
-- name: Parse current cmdline
-  ansible.builtin.set_fact:
-    current_cmdline: "{{ (current_cmdline_b64.content | b64decode).strip() }}"
-  when:
-    - "'systemd-boot' in bootloader_type.stdout"
-    - kernel_cmdline_file.stat.exists
-
-- name: Read live cmdline as baseline (fresh install)
+- name: Read live cmdline as fresh-install baseline
   ansible.builtin.slurp:
     src: /proc/cmdline
-  register: proc_cmdline_b64
+  register: proc_cmdline_raw
   when:
     - "'systemd-boot' in bootloader_type.stdout"
     - not kernel_cmdline_file.stat.exists
+  tags: [kernel, warmup]
 
-- name: Parse live cmdline as baseline
+- name: Set current boot command line (systemd-boot)
   ansible.builtin.set_fact:
-    current_cmdline: "{{ (proc_cmdline_b64.content | b64decode).strip() }}"
-  when:
-    - "'systemd-boot' in bootloader_type.stdout"
-    - not kernel_cmdline_file.stat.exists
-
-- name: Determine missing boot params (systemd-boot)
-  ansible.builtin.set_fact:
-    missing_boot_params: "{{ host.kernel.required_boot_params | reject('in', current_cmdline) | list }}"
+    current_cmdline: >-
+      {{ (kernel_cmdline_raw.content | b64decode).strip()
+         if kernel_cmdline_file.stat.exists
+         else (proc_cmdline_raw.content | b64decode).strip() }}
   when: "'systemd-boot' in bootloader_type.stdout"
-
-- name: Append missing boot params to /etc/kernel/cmdline
-  ansible.builtin.copy:
-    dest: /etc/kernel/cmdline
-    content: "{{ current_cmdline }} {{ missing_boot_params | join(' ') }}\n"
-    backup: true
-  when:
-    - "'systemd-boot' in bootloader_type.stdout"
-    - missing_boot_params | length > 0
-  notify: Update boot configuration
+  tags: [kernel, warmup]
 
 - name: Read current GRUB_CMDLINE_LINUX_DEFAULT
   ansible.builtin.shell:
@@ -78,80 +226,144 @@
   register: current_grub_cmdline
   changed_when: false
   failed_when: false
+  check_mode: false
   when: "'grub' in bootloader_type.stdout"
+  tags: [kernel, warmup]
 
-- name: Determine missing boot params (GRUB)
+- name: Set current boot command line (GRUB)
   ansible.builtin.set_fact:
-    missing_boot_params: "{{ host.kernel.required_boot_params | reject('in', current_grub_cmdline.stdout | default('')) | list }}"
+    current_cmdline: "{{ current_grub_cmdline.stdout | default('') }}"
   when: "'grub' in bootloader_type.stdout"
+  tags: [kernel, warmup]
 
-- name: Append missing boot params to GRUB config
+- name: Build boot parameter bookkeeping
+  ansible.builtin.set_fact:
+    single_valued_boot_keys: "{{ host.kernel.single_valued_boot_params | default(['iommu', 'kvm-amd.avic']) }}"
+    desired_boot_tokens: []
+  tags: [kernel, warmup]
+
+- name: Filter conflicting boot tokens
+  ansible.builtin.set_fact:
+    desired_boot_tokens: >-
+      {{ desired_boot_tokens + ([item] if
+         (item.split('=')[0] not in single_valued_boot_keys) or
+         (item in host.kernel.required_boot_params and item not in desired_boot_tokens)
+         else []) }}
+  loop: "{{ current_cmdline.split() }}"
+  tags: [kernel, warmup]
+
+- name: Append missing required boot parameters
+  ansible.builtin.set_fact:
+    desired_boot_tokens: "{{ desired_boot_tokens + (host.kernel.required_boot_params | reject('in', desired_boot_tokens) | list) }}"
+  tags: [kernel, warmup]
+
+- name: Compute desired boot command line
+  ansible.builtin.set_fact:
+    desired_cmdline: "{{ desired_boot_tokens | join(' ') }}"
+  tags: [kernel, warmup]
+
+- name: Write managed /etc/kernel/cmdline
+  ansible.builtin.copy:
+    dest: /etc/kernel/cmdline
+    content: "{{ desired_cmdline }}\n"
+    mode: "0644"
+    backup: true
+  when:
+    - "'systemd-boot' in bootloader_type.stdout"
+    - not kernel_cmdline_file.stat.exists or desired_cmdline != current_cmdline
+  notify: Update boot configuration
+  tags: [kernel, warmup]
+
+- name: Write managed GRUB command line
   ansible.builtin.lineinfile:
     path: /etc/default/grub
-    regexp: "^GRUB_CMDLINE_LINUX_DEFAULT="
-    line: 'GRUB_CMDLINE_LINUX_DEFAULT="{{ current_grub_cmdline.stdout }} {{ missing_boot_params | join('' '') }}"'
+    regexp: '^GRUB_CMDLINE_LINUX_DEFAULT='
+    line: 'GRUB_CMDLINE_LINUX_DEFAULT="{{ desired_cmdline }}"'
     backup: true
   when:
     - "'grub' in bootloader_type.stdout"
-    - missing_boot_params | length > 0
+    - desired_cmdline != current_cmdline
   notify: Update boot configuration
+  tags: [kernel, warmup]
 
-- name: Check grub.cfg matches /etc/default/grub
+- name: Check persistent and one-shot Proxmox kernel pins
   ansible.builtin.shell:
-    cmd: grep -q 'iommu=pt' /boot/grub/grub.cfg
-  register: grub_cfg_check
-  changed_when: grub_cfg_check.rc != 0
-  failed_when: false
-  when: "'grub' in bootloader_type.stdout"
-  notify: Update boot configuration
-
-- name: Install gcc for VBIOS extraction
-  ansible.builtin.apt:
-    name: gcc
-    state: present
-
-- name: Check pinned kernel
-  ansible.builtin.shell:
-    cmd: "proxmox-boot-tool kernel list | grep -A1 'Pinned kernel:' | tail -1"
-  register: current_pinned_kernel
+    cmd: |
+      set -o pipefail
+      proxmox-boot-tool kernel list |
+        awk '/^(Pinned kernel|Kernel pinned on next-boot):$/ { print; getline; print $1 }'
+    executable: /bin/bash
+  register: proxmox_kernel_pins
   changed_when: false
-  tags: [kernel]
+  check_mode: false
+  tags: [kernel, warmup]
+
+- name: Refuse a one-shot Proxmox pin to a different kernel
+  ansible.builtin.assert:
+    that: _next_kernel in ['', host.kernel.pin_version]
+    fail_msg: >-
+      The next boot is pinned to {{ _next_kernel }}. Clear the one-shot override
+      with `proxmox-boot-tool kernel unpin --next-boot` and rerun setup.
+    quiet: true
+  vars:
+    _next_kernel: "{{ proxmox_kernel_pins.stdout | regex_findall('(?m)^Kernel pinned on next-boot:\\n(\\S+)$') | first | default('') }}"
+  tags: [kernel, warmup]
 
 - name: Install pinned kernel package
   ansible.builtin.apt:
     name: "proxmox-kernel-{{ host.kernel.pin_version }}-signed"
     state: present
-  when: host.kernel.pin_version != (current_pinned_kernel.stdout | trim)
-  tags: [kernel]
+    fail_on_autoremove: true
+  notify: Update boot configuration
+  tags: [kernel, warmup]
 
 - name: Pin kernel to desired version
   ansible.builtin.command:
-    cmd: "proxmox-boot-tool kernel pin {{ host.kernel.pin_version }}"
-  when: host.kernel.pin_version != (current_pinned_kernel.stdout | trim)
+    argv: [proxmox-boot-tool, kernel, pin, "{{ host.kernel.pin_version }}"]
+  when: proxmox_kernel_pins.stdout is not search('(?m)^Pinned kernel:\n' ~ (host.kernel.pin_version | regex_escape) ~ '$')
   notify: Update boot configuration
-  tags: [kernel]
+  tags: [kernel, warmup]
 
-- name: Find installed blocked kernels
-  ansible.builtin.shell:
-    cmd: "dpkg -l '{{ item }}' 2>/dev/null | awk '/^ii/ {print $2}'"
-  loop: "{{ host.kernel.blocked_packages }}"
-  register: blocked_kernel_packages
-  changed_when: false
-  tags: [kernel]
+# Make the desired kernel GRUB's top-level image as well as setting the
+# Proxmox pin (which can select a versioned submenu entry).
+#
+# Leave the installer kernel and metapackage installed as a recovery option.
+- name: Ensure GRUB drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/default/grub.d
+    state: directory
+    mode: "0755"
+  when: "'grub' in bootloader_type.stdout"
+  tags: [kernel, warmup]
 
-- name: Remove blocked kernels (dpkg bypasses apt dependency substitution)
-  ansible.builtin.shell:
-    cmd: "dpkg --purge --force-depends {{ blocked_kernel_packages.results | map(attribute='stdout_lines') | flatten | join(' ') }}"
-  when: blocked_kernel_packages.results | map(attribute='stdout_lines') | flatten | length > 0
+- name: Select pinned kernel as the GRUB default
+  ansible.builtin.copy:
+    dest: /etc/default/grub.d/99-pinned-kernel.cfg
+    mode: "0644"
+    content: |
+      # Managed by host-config. Keep fallback kernels installed.
+      GRUB_TOP_LEVEL="/boot/vmlinuz-{{ host.kernel.pin_version }}"
+      GRUB_DEFAULT=0
+  when: "'grub' in bootloader_type.stdout"
   notify: Update boot configuration
-  tags: [kernel]
+  tags: [kernel, warmup]
 
-- name: Hold blocked kernel metapackages
-  ansible.builtin.dpkg_selections:
-    name: "{{ item }}"
-    selection: hold
-  loop: "{{ host.kernel.blocked_metapackages | default([]) }}"
-  tags: [kernel]
+# Only a Pin-Priority -1 entry survives apt upgrades; `apt-mark hold` alone did not.
+- name: Pin blocked kernels out of apt resolution
+  ansible.builtin.copy:
+    dest: /etc/apt/preferences.d/proxmox-kernel-blocked
+    mode: "0644"
+    content: |
+      # Managed by ansible role host-config — see host.kernel.blocked_packages.
+      {% for pkg in host.kernel.blocked_packages %}
+      Package: {{ pkg }}
+      Pin: version *
+      Pin-Priority: -1
+      {% if not loop.last %}
+
+      {% endif %}
+      {% endfor %}
+  tags: [kernel, warmup]
 
 - name: Create /etc/modules-load.d/vfio.conf
   ansible.builtin.copy:
@@ -162,116 +374,7 @@
       {% endfor %}
     mode: "0644"
   notify: Update initramfs
-
-- name: Check if VBIOS extraction tool exists
-  ansible.builtin.stat:
-    path: /tmp/vbios-extract
-  register: vbios_tool
-
-- name: Copy VBIOS extraction tool source
-  ansible.builtin.copy:
-    src: vbios-extract.c
-    dest: /tmp/vbios-extract.c
-    mode: "0644"
-  when: not vbios_tool.stat.exists
-
-- name: Compile VBIOS extraction tool
-  ansible.builtin.command:
-    cmd: gcc -O2 -Wall -Wextra /tmp/vbios-extract.c -o /tmp/vbios-extract
-    creates: /tmp/vbios-extract
-  when: not vbios_tool.stat.exists
-
-- name: Check if VBIOS already extracted
-  ansible.builtin.stat:
-    path: "/usr/share/kvm/{{ vbios_filename }}"
-  register: vbios_file
-
-- name: Extract VBIOS (uses VFCT ACPI table method)
-  ansible.builtin.command:
-    cmd: /tmp/vbios-extract
-    chdir: /tmp
-  when: not vbios_file.stat.exists
-  register: vbios_extraction
-
-- name: Move VBIOS file to /usr/share/kvm/
-  ansible.builtin.command:
-    cmd: "mv /tmp/{{ vbios_filename }} /usr/share/kvm/{{ vbios_filename }}"
-  when:
-    - not vbios_file.stat.exists
-    - vbios_extraction is defined
-
-- name: Check if AMDGopDriver.rom exists in role files
-  ansible.builtin.stat:
-    path: "{{ role_path }}/files/{{ amdgop_rom }}"
-  delegate_to: localhost
-  become: false
-  register: local_amdgop_file
-
-- name: Download AMDGopDriver.rom if missing (fallback)
-  ansible.builtin.get_url:
-    url: https://strixhalo.wiki/Guides/VM-iGPU-Passthrough/AMDGopDriver.rom
-    dest: "{{ role_path }}/files/{{ amdgop_rom }}"
-    mode: "0644"
-    timeout: 30
-  delegate_to: localhost
-  become: false
-  when: not local_amdgop_file.stat.exists
-  register: amdgop_download
-  failed_when: false
-
-- name: Fail if AMDGopDriver.rom still missing after download attempt
-  ansible.builtin.fail:
-    msg: |
-      AMDGopDriver.rom could not be downloaded from external source.
-      Please manually place the file at: {{ role_path }}/files/{{ amdgop_rom }}
-      You can download it from: https://strixhalo.wiki/Guides/VM-iGPU-Passthrough/AMDGopDriver.rom
-  when:
-    - not local_amdgop_file.stat.exists
-    - amdgop_download is defined
-    - amdgop_download is failed
-
-- name: Re-check AMDGopDriver.rom after potential download
-  ansible.builtin.stat:
-    path: "{{ role_path }}/files/{{ amdgop_rom }}"
-  delegate_to: localhost
-  become: false
-  register: local_amdgop_file
-  when:
-    - amdgop_download is defined
-    - amdgop_download is changed
-
-- name: Verify local AMDGopDriver.rom checksum
-  ansible.builtin.stat:
-    path: "{{ role_path }}/files/{{ amdgop_rom }}"
-    checksum_algorithm: sha256
-  delegate_to: localhost
-  become: false
-  register: local_amdgop_stat
-  when:
-    - local_amdgop_file is defined
-    - local_amdgop_file.stat is defined
-    - local_amdgop_file.stat.exists
-
-- name: Warning if AMDGopDriver.rom checksum doesn't match
-  ansible.builtin.debug:
-    msg:
-      - "WARNING: AMDGopDriver.rom checksum mismatch!"
-      - "Expected SHA256: {{ amdgop_checksum.sha256 }}"
-      - "Actual SHA256: {{ local_amdgop_stat.stat.checksum }}"
-      - "Expected size: {{ amdgop_checksum.size }} bytes"
-      - "Actual size: {{ local_amdgop_stat.stat.size }} bytes"
-  when:
-    - local_amdgop_stat.stat is defined
-    - (local_amdgop_stat.stat.checksum != amdgop_checksum.sha256) or
-      (local_amdgop_stat.stat.size != amdgop_checksum.size)
-
-- name: Copy AMDGopDriver.rom to /usr/share/kvm/
-  ansible.builtin.copy:
-    src: "{{ amdgop_rom }}"
-    dest: "/usr/share/kvm/{{ amdgop_rom }}"
-    mode: "0644"
-    owner: root
-    group: root
+  tags: [kernel, warmup]
 
 - name: Create /etc/modprobe.d/blacklist-gpu.conf
   ansible.builtin.copy:
@@ -282,6 +385,7 @@
       {% endfor %}
     mode: "0644"
   notify: Update initramfs
+  tags: [kernel, warmup]
 
 - name: Create /etc/modprobe.d/vfio.conf
   ansible.builtin.copy:
@@ -292,6 +396,165 @@
       softdep snd_hda_intel pre: vfio-pci
     mode: "0644"
   notify: Update initramfs
+  tags: [kernel, warmup]
+
+- name: Inspect generated GRUB configuration
+  ansible.builtin.import_tasks: grub-default.yml
+  when: bootloader_type.stdout == 'grub'
+  tags: [kernel, warmup]
+
+- name: Schedule a refresh when the generated GRUB default is stale
+  ansible.builtin.debug:
+    msg: The selected GRUB entry does not match the desired kernel, initramfs and boot parameters.
+  changed_when: true
+  when:
+    - bootloader_type.stdout == 'grub'
+    - grub_default_entry.rc != 0
+  notify: Update boot configuration
+  tags: [kernel, warmup]
+
+- name: Apply all pending boot and network changes before enabling warmup
+  ansible.builtin.meta: flush_handlers
+  tags: [kernel, warmup, network]
+
+- name: Confirm the generated GRUB configuration after applying boot changes
+  ansible.builtin.import_tasks: grub-default.yml
+  when:
+    - bootloader_type.stdout == 'grub'
+    - not ansible_check_mode
+  tags: [kernel, warmup]
+
+- name: Require the pinned kernel as the next unattended GRUB boot
+  ansible.builtin.assert:
+    that: grub_default_entry.rc == 0
+    fail_msg: >-
+      GRUB's next boot does not resolve to the pinned kernel and required boot
+      parameters. Check /boot/grub/grub.cfg and any GRUB one-shot override from
+      the console. Do not reboot or start a GPU guest until corrected.
+    quiet: true
+  when:
+    - bootloader_type.stdout == 'grub'
+    - not ansible_check_mode
+  tags: [kernel, warmup]
+
+- name: Inspect the installed VBIOS
+  ansible.builtin.stat:
+    path: "/usr/share/kvm/{{ vbios_filename }}"
+    get_checksum: false
+  register: vbios_file
+
+- name: Require any preinstalled VBIOS to be a nonempty regular file
+  ansible.builtin.assert:
+    that:
+      - vbios_file.stat.isreg
+      - vbios_file.stat.size > 0
+    fail_msg: "Move the invalid /usr/share/kvm/{{ vbios_filename }} aside before rerunning setup."
+    quiet: true
+  when: vbios_file.stat.exists
+
+- name: Extract and install the VBIOS in a private workspace
+  when:
+    - not ansible_check_mode
+    - not vbios_file.stat.exists
+  block:
+    - name: Install the C compiler and standard headers for VBIOS extraction
+      ansible.builtin.apt:
+        name: [gcc, libc6-dev]
+        state: present
+        fail_on_autoremove: true
+
+    - name: Create a private VBIOS workspace
+      ansible.builtin.tempfile:
+        state: directory
+        # Proxmox mounts /run noexec. Keep the temporary binary on the root filesystem.
+        path: /root
+        prefix: vbios-
+      register: vbios_workspace
+
+    - name: Copy VBIOS extractor source into the workspace
+      ansible.builtin.copy:
+        src: vbios-extract.c
+        dest: "{{ vbios_workspace.path }}/vbios-extract.c"
+        mode: "0600"
+
+    - name: Compile the VBIOS extractor
+      ansible.builtin.command:
+        argv: [gcc, -O2, -Wall, -Wextra, vbios-extract.c, -o, vbios-extract]
+        chdir: "{{ vbios_workspace.path }}"
+
+    - name: Extract the VBIOS from the firmware ACPI VFCT table
+      ansible.builtin.command:
+        argv: ["{{ vbios_workspace.path }}/vbios-extract"]
+        chdir: "{{ vbios_workspace.path }}"
+
+    - name: Inspect the extracted VBIOS
+      ansible.builtin.stat:
+        path: "{{ vbios_workspace.path }}/{{ vbios_filename }}"
+        get_checksum: false
+      register: extracted_vbios
+
+    - name: Require the expected VBIOS before installing it
+      ansible.builtin.assert:
+        that:
+          - extracted_vbios.stat.isreg | default(false)
+          - extracted_vbios.stat.size > 0
+        fail_msg: "The ACPI VFCT table did not yield a usable {{ vbios_filename }}."
+        quiet: true
+
+    - name: Install the extracted VBIOS
+      ansible.builtin.copy:
+        src: "{{ vbios_workspace.path }}/{{ vbios_filename }}"
+        dest: "/usr/share/kvm/{{ vbios_filename }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+  always:
+    - name: Remove the private VBIOS workspace
+      ansible.builtin.file:
+        path: "{{ vbios_workspace.path }}"
+        state: absent
+      when: vbios_workspace.path is defined
+
+- name: Check for a locally supplied AMDGopDriver ROM
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/{{ amdgop_rom }}"
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  register: local_amdgop_file
+
+- name: Require the expected checksum for a locally supplied ROM
+  ansible.builtin.assert:
+    that:
+      - local_amdgop_file.stat.isreg
+      - local_amdgop_file.stat.checksum == amdgop_checksum.sha256
+      - local_amdgop_file.stat.size == amdgop_checksum.size
+    fail_msg: AMDGopDriver.rom must match the pinned download in SETUP.MD ({{ amdgop_checksum.size }} bytes, SHA-256 {{ amdgop_checksum.sha256 }}). Remove the local copy to download it automatically.
+    quiet: true
+  when: local_amdgop_file.stat.exists
+
+- name: Install locally supplied AMDGopDriver ROM
+  ansible.builtin.copy:
+    src: "{{ amdgop_rom }}"
+    dest: "/usr/share/kvm/{{ amdgop_rom }}"
+    mode: "0644"
+    owner: root
+    group: root
+  when: local_amdgop_file.stat.exists
+
+- name: Download and verify AMDGopDriver ROM when not supplied locally
+  ansible.builtin.get_url:
+    url: https://github.com/jonah-malone/strix-halo-proxmox/raw/3b902d3849a5f92930c7c7f956863a1768430a57/ansible/roles/host-config/files/AMDGopDriver.rom
+    checksum: "sha256:{{ amdgop_checksum.sha256 }}"
+    dest: "/usr/share/kvm/{{ amdgop_rom }}"
+    mode: "0644"
+    owner: root
+    group: root
+    timeout: 30
+  when:
+    - not local_amdgop_file.stat.exists
+    - not ansible_check_mode
 
 - name: Install GPU warmup service
   ansible.builtin.template:
@@ -305,73 +568,119 @@
     name: gpu-warmup.service
     enabled: true
     daemon_reload: true
-  ignore_errors: "{{ ansible_check_mode }}" # service file not on disk in check mode
+  ignore_errors: "{{ ansible_check_mode }}" # unit file not yet on disk in check mode
   tags: [warmup]
 
-- name: Discover GPU IOMMU group
-  ansible.builtin.shell:
-    cmd: "find /sys/kernel/iommu_groups/*/devices -name '{{ host.gpu.pci_id }}' | grep -oP 'iommu_groups/\\K[0-9]+'"
-  register: gpu_iommu_group
-  changed_when: false
+- name: Explain the required pinned reboot before completing PCI mappings
+  ansible.builtin.debug:
+    msg: >-
+      Reboot from the console into {{ host.kernel.pin_version }}, then rerun
+      full host setup to configure mappings using the pinned kernel's IOMMU
+      groups. Run host verification before starting any GPU guest.
+  when: ansible_facts.kernel != host.kernel.pin_version
+  tags: [warmup]
 
-- name: Discover audio IOMMU group
-  ansible.builtin.shell:
-    cmd: "find /sys/kernel/iommu_groups/*/devices -name '{{ host.gpu.audio_pci_id }}' | grep -oP 'iommu_groups/\\K[0-9]+'"
-  register: audio_iommu_group
-  changed_when: false
+- name: Configure PCI mappings from the pinned kernel's live IOMMU groups
+  when: ansible_facts.kernel == host.kernel.pin_version
+  block:
+    # Read-only discovery is needed in check mode to compare live mappings.
+    - name: Discover GPU IOMMU group
+      ansible.builtin.shell:
+        cmd: "find /sys/kernel/iommu_groups/*/devices -name '{{ host.gpu.pci_id }}' | grep -oP 'iommu_groups/\\K[0-9]+'"
+      register: gpu_iommu_group
+      changed_when: false
+      check_mode: false
 
-- name: Discover GPU subsystem-id
-  ansible.builtin.shell:
-    cmd: "cat /sys/bus/pci/devices/{{ host.gpu.pci_id }}/subsystem_vendor /sys/bus/pci/devices/{{ host.gpu.pci_id }}/subsystem_device | sed 's/0x//' | paste -sd ':'"
-  register: gpu_subsystem_id
-  changed_when: false
+    - name: Discover audio IOMMU group
+      ansible.builtin.shell:
+        cmd: "find /sys/kernel/iommu_groups/*/devices -name '{{ host.gpu.audio_pci_id }}' | grep -oP 'iommu_groups/\\K[0-9]+'"
+      register: audio_iommu_group
+      changed_when: false
+      check_mode: false
 
-- name: Discover audio subsystem-id
-  ansible.builtin.shell:
-    cmd: "cat /sys/bus/pci/devices/{{ host.gpu.audio_pci_id }}/subsystem_vendor /sys/bus/pci/devices/{{ host.gpu.audio_pci_id }}/subsystem_device | sed 's/0x//' | paste -sd ':'"
-  register: audio_subsystem_id
-  changed_when: false
+    - name: Discover GPU subsystem-id
+      ansible.builtin.shell:
+        cmd: "cat /sys/bus/pci/devices/{{ host.gpu.pci_id }}/subsystem_vendor /sys/bus/pci/devices/{{ host.gpu.pci_id }}/subsystem_device | sed 's/0x//' | paste -sd ':'"
+      register: gpu_subsystem_id
+      changed_when: false
+      check_mode: false
 
-- name: Build desired PCI map strings
-  ansible.builtin.set_fact:
-    gpu_desired_map: "id={{ host.gpu.device_ids.split(',')[0] }},node={{ host.node }},path={{ host.gpu.pci_id }},iommugroup={{ gpu_iommu_group.stdout | trim }},subsystem-id={{ gpu_subsystem_id.stdout | trim }}"
-    audio_desired_map: "id={{ host.gpu.device_ids.split(',')[1] }},node={{ host.node }},path={{ host.gpu.audio_pci_id }},iommugroup={{ audio_iommu_group.stdout | trim }},subsystem-id={{ audio_subsystem_id.stdout | trim }}"
+    - name: Discover audio subsystem-id
+      ansible.builtin.shell:
+        cmd: "cat /sys/bus/pci/devices/{{ host.gpu.audio_pci_id }}/subsystem_vendor /sys/bus/pci/devices/{{ host.gpu.audio_pci_id }}/subsystem_device | sed 's/0x//' | paste -sd ':'"
+      register: audio_subsystem_id
+      changed_when: false
+      check_mode: false
 
-- name: Check GPU PCI resource mapping
-  ansible.builtin.command:
-    cmd: "pvesh get /cluster/mapping/pci/{{ host.gpu.gpu_mapping }} --output-format json"
-  register: gpu_mapping_check
-  changed_when: false
-  failed_when: false
+    - name: Build desired PCI map strings
+      ansible.builtin.set_fact:
+        gpu_desired_map: "id={{ host.gpu.device_ids.split(',')[0] }},node={{ host.node }},path={{ host.gpu.pci_id }},iommugroup={{ gpu_iommu_group.stdout | trim }},subsystem-id={{ gpu_subsystem_id.stdout | trim }}"
+        audio_desired_map: "id={{ host.gpu.device_ids.split(',')[1] }},node={{ host.node }},path={{ host.gpu.audio_pci_id }},iommugroup={{ audio_iommu_group.stdout | trim }},subsystem-id={{ audio_subsystem_id.stdout | trim }}"
 
-- name: Create GPU PCI resource mapping
-  ansible.builtin.command:
-    cmd: "pvesh create /cluster/mapping/pci --id {{ host.gpu.gpu_mapping }} --map '{{ gpu_desired_map }}'"
-  when: gpu_mapping_check.rc != 0
+    - name: Check GPU PCI resource mapping
+      ansible.builtin.command:
+        cmd: "pvesh get /cluster/mapping/pci/{{ host.gpu.gpu_mapping }} --output-format json"
+      register: gpu_mapping_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
 
-- name: Update GPU PCI resource mapping
-  ansible.builtin.command:
-    cmd: "pvesh set /cluster/mapping/pci/{{ host.gpu.gpu_mapping }} --map '{{ gpu_desired_map }}'"
-  when:
-    - gpu_mapping_check.rc == 0
-    - gpu_desired_map not in gpu_mapping_check.stdout
+    - name: Compare GPU PCI resource mapping
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ role_path }}/../../scripts/compare-pci-map.py"
+          - "{{ gpu_desired_map }}"
+        stdin: "{{ gpu_mapping_check.stdout }}"
+      register: gpu_mapping_compare
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+      when: gpu_mapping_check.rc == 0
 
-- name: Check audio PCI resource mapping
-  ansible.builtin.command:
-    cmd: "pvesh get /cluster/mapping/pci/{{ host.gpu.audio_mapping }} --output-format json"
-  register: audio_mapping_check
-  changed_when: false
-  failed_when: false
+    - name: Create GPU PCI resource mapping
+      ansible.builtin.command:
+        cmd: "pvesh create /cluster/mapping/pci --id {{ host.gpu.gpu_mapping }} --map '{{ gpu_desired_map }}'"
+      when: gpu_mapping_check.rc != 0
 
-- name: Create audio PCI resource mapping
-  ansible.builtin.command:
-    cmd: "pvesh create /cluster/mapping/pci --id {{ host.gpu.audio_mapping }} --map '{{ audio_desired_map }}'"
-  when: audio_mapping_check.rc != 0
+    - name: Update GPU PCI resource mapping
+      ansible.builtin.command:
+        cmd: "pvesh set /cluster/mapping/pci/{{ host.gpu.gpu_mapping }} --map '{{ gpu_desired_map }}'"
+      when:
+        - gpu_mapping_check.rc == 0
+        - (gpu_mapping_compare.stdout | default('')) | trim != 'match'
 
-- name: Update audio PCI resource mapping
-  ansible.builtin.command:
-    cmd: "pvesh set /cluster/mapping/pci/{{ host.gpu.audio_mapping }} --map '{{ audio_desired_map }}'"
-  when:
-    - audio_mapping_check.rc == 0
-    - audio_desired_map not in audio_mapping_check.stdout
+    - name: Check audio PCI resource mapping
+      ansible.builtin.command:
+        cmd: "pvesh get /cluster/mapping/pci/{{ host.gpu.audio_mapping }} --output-format json"
+      register: audio_mapping_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
 
+    - name: Compare audio PCI resource mapping
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ role_path }}/../../scripts/compare-pci-map.py"
+          - "{{ audio_desired_map }}"
+        stdin: "{{ audio_mapping_check.stdout }}"
+      register: audio_mapping_compare
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+      when: audio_mapping_check.rc == 0
+
+    - name: Create audio PCI resource mapping
+      ansible.builtin.command:
+        cmd: "pvesh create /cluster/mapping/pci --id {{ host.gpu.audio_mapping }} --map '{{ audio_desired_map }}'"
+      when: audio_mapping_check.rc != 0
+
+    - name: Update audio PCI resource mapping
+      ansible.builtin.command:
+        cmd: "pvesh set /cluster/mapping/pci/{{ host.gpu.audio_mapping }} --map '{{ audio_desired_map }}'"
+      when:
+        - audio_mapping_check.rc == 0
+        - (audio_mapping_compare.stdout | default('')) | trim != 'match'

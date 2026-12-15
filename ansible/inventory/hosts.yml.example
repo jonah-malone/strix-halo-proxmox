@@ -1,0 +1,50 @@
+---
+all:
+  vars:
+    target_node: strix-example
+    architecture: x86_64
+    allow_changes: false
+    ansible_python_interpreter: /usr/bin/python3
+  children:
+    proxmox_hosts:
+      hosts:
+        strix-example:
+          ansible_host: 192.0.2.10
+          ansible_user: root
+          host:
+            node: strix-example
+            apt_repository: enterprise
+            local_datastore_content: [iso, vztmpl, backup, import]
+            network:
+              address: 192.0.2.10/24
+              gateway: 192.0.2.1
+              manage: false
+            vlan_aware_bridge: false
+            gpu:
+              # Illustrative PCI addresses, not a discovery result. Replace both.
+              pci_id: '0000:00:00.0'
+              audio_pci_id: '0000:00:00.1'
+              device_ids: '1002:1586,1002:1640'
+              gpu_mapping: strix-igpu
+              audio_mapping: strix-audio
+            kernel:
+              pin_version: 6.14.11-4-pve
+              required_boot_params: [iommu=pt, 'video=efifb:off', initcall_blacklist=sysfb_init, kvm-amd.avic=1]
+              single_valued_boot_params: [iommu, kvm-amd.avic]
+              blocked_packages: []
+    guest_vms:
+      hosts:
+        cpu-example:
+          ansible_host: 192.0.2.20
+          ansible_user: clouduser
+          vm:
+            cloud_init:
+              hostname: cpu-example
+              username: clouduser
+        gpu-example:
+          ansible_host: 192.0.2.21
+          ansible_user: clouduser
+          vm:
+            cloud_init:
+              hostname: gpu-example
+              username: clouduser

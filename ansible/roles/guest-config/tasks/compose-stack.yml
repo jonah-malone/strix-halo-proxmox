@@ -1,0 +1,165 @@
+---
+- name: Inspect the controller stack directory
+  ansible.builtin.stat:
+    path: "{{ _compose_source }}"
+    follow: false
+    get_checksum: false
+  delegate_to: localhost
+  become: false
+  register: _compose_source_stat
+
+- name: Require a real controller stack directory
+  ansible.builtin.assert:
+    that: _compose_source_stat.stat.isdir | default(false)
+    fail_msg: "Provide a real directory (not a symlink) at {{ _compose_source }}."
+
+- name: List explicit controller stack content
+  ansible.builtin.find:
+    paths: "{{ _compose_source }}"
+    recurse: true
+    hidden: true
+    follow: false
+    file_type: any
+  delegate_to: localhost
+  become: false
+  register: _compose_source_entries
+
+- name: Require compose.yml and reject special source entries
+  ansible.builtin.assert:
+    that:
+      - not _compose_source_entries.skipped_paths
+      - (_compose_source ~ '/compose.yml') in (_compose_source_entries.files | selectattr('isreg') | map(attribute='path'))
+      - (_compose_source_entries.files | rejectattr('isreg') | rejectattr('isdir') | list) == []
+    fail_msg: "{{ _compose_source }} must contain a regular compose.yml and may contain only regular files and directories (no symlinks)."
+
+- name: Collect relative controller config paths
+  ansible.builtin.set_fact:
+    _compose_files: "{{ _compose_source_entries.files | selectattr('isreg') | map(attribute='path') | map('regex_replace', _compose_source_prefix, '') | sort(case_sensitive=true) }}"
+    _compose_dirs: "{{ _compose_source_entries.files | selectattr('isdir') | map(attribute='path') | map('regex_replace', _compose_source_prefix, '') | sort(case_sensitive=true) }}"
+  vars:
+    _compose_source_prefix: "{{ '^' ~ (_compose_source | regex_escape) ~ '/' }}"
+
+- name: Resolve the guest stack and receipt paths without requiring them to exist
+  ansible.builtin.command:
+    argv: [realpath, -m, --, "{{ _compose_destination }}", "{{ _compose_receipt }}"]
+    expand_argument_vars: false
+  changed_when: false
+  check_mode: false
+  register: _compose_guest_roots
+
+- name: Reject symlinks in guest stack and receipt paths
+  ansible.builtin.assert:
+    that: _compose_guest_roots.stdout_lines == [_compose_destination, _compose_receipt]
+    fail_msg: "The Compose stack and receipt must not resolve outside their declared paths under {{ _compose_root }}."
+
+- name: Inspect the previous managed-file receipt
+  ansible.builtin.stat:
+    path: "{{ _compose_receipt }}"
+    follow: false
+    get_checksum: false
+  register: _compose_receipt_stat
+
+- name: Require any existing receipt to be a regular file
+  ansible.builtin.assert:
+    that: not _compose_receipt_stat.stat.exists or _compose_receipt_stat.stat.isreg
+
+- name: Read the previous managed-file receipt
+  ansible.builtin.slurp:
+    src: "{{ _compose_receipt }}"
+  when: _compose_receipt_stat.stat.exists
+  register: _compose_previous_receipt
+
+- name: Load the previous managed-file paths
+  ansible.builtin.set_fact:
+    _compose_previous_files: "{{ (_compose_previous_receipt.content | b64decode | from_json) if _compose_receipt_stat.stat.exists else [] }}"
+
+- name: Require a list in the managed-file receipt
+  ansible.builtin.assert:
+    that: _compose_previous_files is sequence and _compose_previous_files is not mapping and _compose_previous_files is not string
+
+- name: Require safe relative paths in the managed-file receipt
+  ansible.builtin.assert:
+    that: item is string and not (item.split('/') | intersect(['', '.', '..']))
+  loop: "{{ _compose_previous_files }}"
+
+- name: Reject symlinks in current and previously managed guest paths
+  ansible.builtin.command:
+    argv: "{{ ['realpath', '-m', '--'] + _compose_checked_paths }}"
+    expand_argument_vars: false
+  changed_when: false
+  check_mode: false
+  register: _compose_guest_entries
+  failed_when: _compose_guest_entries.rc != 0 or _compose_guest_entries.stdout_lines != _compose_checked_paths
+  vars:
+    _compose_checked_paths: "{{ (_compose_dirs + _compose_files + _compose_previous_files) | unique(case_sensitive=true) | map('regex_replace', '^', _compose_destination ~ '/') | list }}"
+
+- name: Inspect guest paths of controller files before copying
+  ansible.builtin.stat:
+    path: "{{ _compose_destination }}/{{ item }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ _compose_files }}"
+  register: _compose_dest_files
+
+- name: Reject non-file collisions with controller files
+  ansible.builtin.assert:
+    that: not item.stat.exists or (item.stat.isreg and item.stat.nlink == 1)
+    fail_msg: "Cannot deploy {{ compose_stack.name }}/{{ item.item }} over a non-regular or hard-linked entry."
+  loop: "{{ _compose_dest_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Remove only files dropped from the controller stack
+  ansible.builtin.command:
+    argv: [rm, -fv, --, "{{ _compose_destination }}/{{ item }}"]
+    expand_argument_vars: false
+  loop: "{{ _compose_previous_files | difference(_compose_files) }}"
+  register: _compose_removed
+  changed_when: _compose_removed.stdout | default('') | length > 0
+
+- name: Create private Compose config directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    follow: false
+    mode: '0700'
+  loop: "{{ [_compose_root, _compose_destination] + (_compose_dirs | map('regex_replace', '^', _compose_destination ~ '/') | list) }}"
+
+- name: Copy explicit stack files without exposing content in logs
+  ansible.builtin.copy:
+    src: "{{ _compose_source }}/{{ item }}"
+    dest: "{{ _compose_destination }}/{{ item }}"
+    follow: false
+    local_follow: false
+    mode: '0600'
+  loop: "{{ _compose_files }}"
+  no_log: true
+  diff: false
+  register: _compose_copied
+
+- name: Record the controller-managed file paths
+  ansible.builtin.copy:
+    content: "{{ _compose_files | to_json }}\n"
+    dest: "{{ _compose_receipt }}"
+    follow: false
+    mode: '0600'
+
+- name: Install the Compose user service
+  ansible.builtin.template:
+    src: compose-service.j2
+    dest: "{{ compose_home }}/.config/systemd/user/{{ _compose_unit }}"
+    follow: false
+    mode: '0644'
+  register: _compose_service_file
+
+- name: Enable and reconcile the Compose user service
+  ansible.builtin.systemd_service:
+    name: "{{ _compose_unit }}"
+    scope: user
+    daemon_reload: "{{ _compose_service_file.changed }}"
+    enabled: true
+    state: "{{ 'restarted' if (_compose_copied.changed or _compose_removed.changed or _compose_service_file.changed) else 'started' }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ compose_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ compose_uid }}/bus"
+  when: not ansible_check_mode

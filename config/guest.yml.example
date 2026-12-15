@@ -1,0 +1,27 @@
+---
+guest:
+  packages: []  # Use package names from your image's repositories.
+
+  # Run as the cloud user when the check exits nonzero.
+  # user_setup:
+  #   - name: Create a workspace
+  #     unless: test -d "$HOME/work"
+  #     cmd: mkdir -p "$HOME/work"
+
+  # Rootless Podman Compose + systemd. Each directory contains compose.yml.
+  # compose_dir: /absolute/path/to/private/compose
+  # compose_stacks:
+  #   - name: acceptance  # <compose_dir>/acceptance/
+
+  # SMB: install cifs-utils and supply credentials outside Git.
+  # smb_mounts:
+  #   - name: media
+  #     server: nas.example.invalid
+  #     share: media
+  #     mount_point: /mnt/media
+  #     username: "{{ media_username }}"
+  #     password: "{{ media_password }}"
+  #     uid: 1000
+  #     gid: 1000
+  #     file_mode: "0640"
+  #     dir_mode: "0750"
